@@ -395,7 +395,7 @@ func cachedGradient(_ colors: [CGColor], _ locs: [CGFloat]) -> CGGradient {
 // MARK: - View hiasan
 
 final class DecorView: NSView {
-    var theme: Theme { didSet { particles.removeAll(); builtW = 0; fade = 1; needsDisplay = true; syncAudio() } }
+    var theme: Theme { didSet { particles.removeAll(); builtW = 0; fade = 1; needsDisplay = true; syncAudio(); cameoT = 0; cameoX = 0; cameoAux = -1; cameoNext = UserDefaults.standard.bool(forKey: "cameoNow") ? 3 : rnd(120, 300) } }
     private var fade: CGFloat = 0
 
     private var t: CGFloat = 0
@@ -418,6 +418,8 @@ final class DecorView: NSView {
     private var paused = false { didSet { if paused != oldValue { syncAudio() } } }
     private var audioChecked = false
     private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
+    private var cameoT: CGFloat = 0, cameoNext: CGFloat = 180, cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = -1
+    private var catWhite = false
     private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
     // Menu 🚀: tap untuk memanjangkan menu berisi ✕ dan pintasan semua tema.
     var onHide: (() -> Void)?
@@ -567,6 +569,7 @@ final class DecorView: NSView {
         stepControl(dt)
         if mode != .animation { stepMode(dt) }
         if mode == .animation {
+        if cameoT > 0 { stepCameo(dt) } else if !launching && fade <= 0 && menuT < 0.05 && eggT == 0 { cameoNext -= dt; if cameoNext <= 0 { cameoT = 0.001; cameoX = 0; cameoAux = -1 } }
         switch theme {
         case .kucing: stepCat(dt)
         case .aurora:
@@ -764,6 +767,7 @@ final class DecorView: NSView {
         case .sunset: drawSunset(ctx)
         }
         drawParticles(ctx)
+        if cameoT > 0 { drawCameo(ctx) }
     }
 
     private func vgrad(_ ctx: CGContext, top: CGColor, bottom: CGColor) {
@@ -798,7 +802,7 @@ final class DecorView: NSView {
         chaseTime -= dt; pounceCooldown -= dt
         let target = chaseTime > 0 ? catTarget : bfX - (bfVX >= 0 ? 22 : -22)
         let dx = target - catX
-        let want: CGFloat = abs(dx) < 5 ? 0 : (chaseTime > 0 ? 75 : min(30, abs(dx) * 0.6))
+        let want: CGFloat = abs(dx) < 5 ? 0 : (chaseTime > 0 ? (cameoT > 0 ? 105 : 75) : min(30, abs(dx) * 0.6))
         catSpeed += (want - catSpeed) * min(1, dt * 6)
         if abs(dx) >= 5 { catDir = dx > 0 ? 1 : -1 }
         catX += catDir * catSpeed * dt
@@ -861,7 +865,7 @@ final class DecorView: NSView {
     }
 
     private func drawCat(_ ctx: CGContext) {
-        let fur = rgb(1, 0.66, 0.32), dark = rgb(0.86, 0.45, 0.16), pink = rgb(1, 0.6, 0.65)
+        let fur = catWhite ? rgb(0.98, 0.98, 1) : rgb(1, 0.66, 0.32), dark = catWhite ? rgb(0.74, 0.76, 0.84) : rgb(0.86, 0.45, 0.16), pink = rgb(1, 0.6, 0.65)
         let moving = catSpeed > 2
         let bob = moving ? abs(sin(legPhase)) * 0.8 : sin(t * 2) * 0.3
         ctx.saveGState()
@@ -1744,6 +1748,138 @@ extension DecorView {
             case .pet: if isBegan { petTouch(p) }
             default: break
             }
+        }
+    }
+
+    // MARK: Cameo otomatis (kejutan langka, muncul sendiri di tiap tema animasi)
+
+    private struct Spr { var e: String; var x: CGFloat; var y: CGFloat; var size: CGFloat = 22; var flip = false; var rot: CGFloat = 0; var a: CGFloat = 1 }
+    private static var spriteCache: [String: CGImage] = [:]
+
+    private func spriteImage(_ e: String) -> CGImage? {
+        if let g = DecorView.spriteCache[e] { return g }
+        let sc: CGFloat = 3
+        guard let c = CGContext(data: nil, width: Int(28 * sc), height: Int(28 * sc), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.scaleBy(x: sc, y: sc)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        let str = NSAttributedString(string: e, attributes: [.font: NSFont.systemFont(ofSize: 22)])
+        let z = str.size(); str.draw(at: NSPoint(x: 14 - z.width / 2, y: 14 - z.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        let img = c.makeImage()
+        if let img { DecorView.spriteCache[e] = img }
+        return img
+    }
+
+    private func drawSprite(_ ctx: CGContext, _ sp: Spr) {
+        guard let img = spriteImage(sp.e), sp.x > -40, sp.x < W + 40 else { return }
+        ctx.saveGState(); ctx.setAlpha(sp.a)
+        ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 22, y: sp.size / 22)
+        ctx.draw(img, in: CGRect(x: -14, y: -14, width: 28, height: 28))
+        ctx.restoreGState()
+    }
+
+    private func cameoDur() -> CGFloat {
+        switch theme {
+        case .kucing: return (W + 30) / 85 + 9.2
+        case .akuarium: return 16
+        case .langitMalam: return 10
+        case .pelangi: return 9
+        case .kunangKunang: return 12
+        case .aurora: return 12
+        case .luarAngkasa: return 14
+        case .equalizer: return 11
+        case .sunset: return 13
+        }
+    }
+
+    private func cameoSprites(_ c: CGFloat) -> [Spr] {
+        let mid = H / 2
+        switch theme {
+        case .kucing:
+            let mEnd = (W + 30) / 85
+            var out: [Spr] = []
+            if c < mEnd { out.append(Spr(e: "🐭", x: W + 15 - 85 * c, y: 8 + abs(sin(c * 20)) * 1.5, size: 13, rot: sin(c * 20) * 0.1)) }
+            else if cameoX > 0, c - mEnd > 1.2, c - mEnd < 6 { out.append(Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)) }
+            return out
+        case .pelangi:
+            return [Spr(e: "🦄", x: -25 + (W + 50) * c / 9, y: mid + sin(c * 7) * 3, size: 24, flip: true, rot: sin(c * 7) * 0.08)]
+        case .akuarium:
+            return [Spr(e: "🦈", x: W + 40 - (W + 80) * c / 16, y: mid + sin(c * 1.5) * 4, size: 27, flip: true, rot: sin(c * 1.5) * 0.05)]
+        case .langitMalam:
+            return [Spr(e: "🧙‍♀️", x: -30 + (W + 60) * c / 10, y: H * 0.6 + sin(c * 2.2) * 4, size: 22, rot: -0.2)]
+        case .kunangKunang:
+            return [Spr(e: "🧚‍♀️", x: W + 30 - (W + 60) * c / 12, y: mid + sin(c * 2.6) * 7, size: 22)]
+        case .aurora:
+            let x = -150 + (W + 300) * c / 12, y = H * 0.55 + sin(c * 1.6) * 4
+            return [Spr(e: "🦌", x: x, y: y, size: 19), Spr(e: "🦌", x: x - 22, y: y + sin(c * 9) * 0.8, size: 19),
+                    Spr(e: "🛷", x: x - 52, y: y - 1, size: 20), Spr(e: "🎅", x: x - 52, y: y + 5, size: 13)]
+        case .luarAngkasa:
+            return [Spr(e: "🧑‍🚀", x: -30 + (W + 60) * c / 14, y: mid + sin(c * 0.9) * 5, size: 22, rot: c * 0.8)]
+        case .equalizer:
+            let rise = min(1, c / 0.8), drop = max(0, (c - 9.8) / 0.8)
+            let lift = rise * (1 - drop)
+            var out = [Spr(e: "🪩", x: W / 2, y: H + 6 - 14 * lift, size: 17, rot: sin(c * 3) * 0.2),
+                       Spr(e: "🕺", x: W / 2 + sin(c * 1.5) * 30, y: mid - 26 * (1 - lift) + abs(sin(c * 9)) * 3, size: 24, rot: sin(c * 9) * 0.18)]
+            for k in 0..<3 { out.append(Spr(e: "🎶", x: W / 2 + (k == 0 ? -46 : k == 1 ? 50 : 82), y: (c * 14 + CGFloat(k) * 11).truncatingRemainder(dividingBy: H), size: 11, a: lift * 0.9)) }
+            return out
+        case .sunset:
+            let lc = c - 0.5
+            guard lc > 0 else { return [] }
+            let k = Int(lc / 3.2), u = (lc - CGFloat(k) * 3.2) / 1.6
+            guard u <= 1, k < 4 else { return [] }
+            let amp = H - 14
+            return [Spr(e: "🐬", x: 60 + lc * (W - 120) / 12.5, y: 4 + sin(u * .pi) * amp, size: 20, flip: true, rot: atan2(cos(u * .pi) * amp * .pi, 128))]
+        }
+    }
+
+    private func stepCameo(_ dt: CGFloat) {
+        cameoT += dt
+        let c = cameoT, sp = cameoSprites(c).first
+        switch theme {
+        case .kucing:
+            let mEnd = (W + 30) / 85
+            if c < mEnd { chaseTime = 0.4; catTarget = max(10, min(W - 10, W + 15 - 85 * c)) }
+            else {
+                let lc = c - mEnd
+                if lc < 9 { chaseTime = 0.4; catTarget = catX }
+                if lc >= 0.6 && cameoX == 0 { cameoX = max(40, min(W - 40, catX + 44)); sparkles(x: cameoX, y: 12, n: 14) }
+                if cameoX > 0 && lc < 6.2 { catDir = cameoX > catX ? 1 : -1 }
+                if lc > 1.2 && lc < 6 { loveAcc += dt; if loveAcc > 0.25 { loveAcc = 0; hearts(x: (catX + cameoX) / 2, y: 20, n: 1) } }
+                if lc > 6.2 && cameoX > 0 { cameoX += 55 * (lc - 6.2) * dt }
+            }
+        case .pelangi, .langitMalam, .aurora:
+            if let sp, rnd(0, 1) < dt * 28 { sparkles(x: sp.x + rnd(-14, 4) * (sp.flip ? -1 : 1), y: sp.y + rnd(-5, 5), n: 1) }
+        case .kunangKunang:
+            if let sp { attractX = sp.x; attractTime = 1; if rnd(0, 1) < dt * 24 { sparkles(x: sp.x + rnd(-4, 12), y: sp.y + rnd(-6, 2), n: 1) } }
+        case .akuarium:
+            if let sp {
+                for i in fish.indices where abs(fish[i].x - sp.x) < 80 { fish[i].life = 1.2; fish[i].vx = (fish[i].x < sp.x ? -1 : 1) * abs(fish[i].vx) }
+                if rnd(0, 1) < dt * 4 { particles.append(P(x: sp.x - 14, y: sp.y, vy: rnd(10, 22), size: rnd(0.8, 1.8), phase: rnd(0, 6.3), life: 10, kind: 0)) }
+            }
+        case .sunset:
+            let lc = c - 0.5
+            if lc > 0 {
+                let k = Int(lc / 3.2), u = (lc - CGFloat(k) * 3.2) / 1.6, px = 60 + lc * (W - 120) / 12.5
+                if u > 1 && cameoAux != k * 2 + 1 && k < 4 { cameoAux = k * 2 + 1; sparkles(x: px, y: 3, n: 8) }
+                if u < 0.04 && cameoAux != k * 2 && k < 4 { cameoAux = k * 2; sparkles(x: px, y: 3, n: 8) }
+            }
+        default: break
+        }
+        if c > cameoDur() { cameoT = 0; cameoX = 0; cameoAux = -1; if theme == .kucing { chaseTime = 0 }; cameoNext = rnd(300, 720) }
+    }
+
+    private func drawCameo(_ ctx: CGContext) {
+        for sp in cameoSprites(cameoT) { drawSprite(ctx, sp) }
+        if theme == .kucing, cameoX > 0 {
+            let mEnd = (W + 30) / 85, lc = cameoT - mEnd
+            let pop = min(1, max(0, (lc - 0.6) / 0.35))
+            let hop = lc > 1.2 && lc < 6 ? abs(sin(lc * 6)) * 2 : 0
+            let sx = catX, sd = catDir, sy = catY, ss = catSpeed, sl = legPhase, sc = catScale
+            let walking = lc > 6.2
+            catWhite = true; catX = cameoX; catDir = walking ? 1 : (cameoX > sx ? -1 : 1); catY = hop; catSpeed = walking ? 40 : 0; legPhase = walking ? lc * 12 : sl; catScale = sc * (0.4 + 0.6 * pop)
+            drawCat(ctx)
+            catWhite = false; catX = sx; catDir = sd; catY = sy; catSpeed = ss; legPhase = sl; catScale = sc
         }
     }
 
