@@ -420,6 +420,7 @@ final class DecorView: NSView {
     private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
     private var cameoT: CGFloat = 0, cameoNext: CGFloat = 180, cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = -1
     private var catWhite = false
+    private var cameoVar = 0, cameoP: CGFloat = 0, loveM: CGFloat = 0, loveEnd = false
     private var holdStart: Double = 0, holdX: CGFloat = 0   // tahan di samping tombol roket 3 dtk -> cameo
     private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
     // Menu 🚀: tap untuk memanjangkan menu berisi ✕ dan pintasan semua tema.
@@ -560,7 +561,7 @@ final class DecorView: NSView {
         if eggT > 0 { eggT += dt; if eggT > 4.3 { eggT = 0 } }
         if holdStart > 0 {
             if mode != .animation || launching || menuT > 0.05 || cameoT > 0 { holdStart = 0 }
-            else if now - holdStart >= 3 { holdStart = 0; cameoT = 0.001; cameoX = 0; cameoAux = -1; sparkles(x: holdX, y: H / 2, n: 18) }
+            else if now - holdStart >= 3 { holdStart = 0; beginCameo(); sparkles(x: holdX, y: H / 2, n: 18) }
         }
         needsDisplay = true
         displayIfNeeded()                   // gambar langsung di frame ini, bukan menunggu siklus berikutnya
@@ -574,7 +575,7 @@ final class DecorView: NSView {
         stepControl(dt)
         if mode != .animation { stepMode(dt) }
         if mode == .animation {
-        if cameoT > 0 { stepCameo(dt) } else if !launching && fade <= 0 && menuT < 0.05 && eggT == 0 { cameoNext -= dt; if cameoNext <= 0 { cameoT = 0.001; cameoX = 0; cameoAux = -1 } }
+        if cameoT > 0 { stepCameo(dt) } else if !launching && fade <= 0 && menuT < 0.05 && eggT == 0 { cameoNext -= dt; if cameoNext <= 0 { beginCameo() } }
         switch theme {
         case .kucing: stepCat(dt)
         case .aurora:
@@ -1790,7 +1791,65 @@ extension DecorView {
         return img
     }
 
+    /// Hiu gambar sendiri (menghadap kanan): badan ramping bergradasi, perut putih, sirip punggung & dada, ekor bergoyang, insang, mata, mulut bergigi.
+    private func drawShark(_ ctx: CGContext) {
+        let sw = sin(t * 7) * 0.32
+        ctx.saveGState(); ctx.scaleBy(x: 0.92, y: 0.92)
+        // ekor (berayun di pangkalnya)
+        ctx.saveGState(); ctx.translateBy(x: -19, y: 0); ctx.rotate(by: sw)
+        ctx.move(to: CGPoint(x: 1, y: 2)); ctx.addQuadCurve(to: CGPoint(x: -11, y: 11), control: CGPoint(x: -4, y: 6))
+        ctx.addQuadCurve(to: CGPoint(x: -6, y: 0), control: CGPoint(x: -8, y: 5))
+        ctx.addQuadCurve(to: CGPoint(x: -9, y: -7), control: CGPoint(x: -8, y: -4))
+        ctx.addQuadCurve(to: CGPoint(x: 1, y: -2), control: CGPoint(x: -3, y: -5)); ctx.closePath()
+        ctx.setFillColor(rgb(0.30, 0.40, 0.55)); ctx.fillPath(); ctx.restoreGState()
+        // sirip punggung
+        ctx.move(to: CGPoint(x: 3, y: 5.5)); ctx.addQuadCurve(to: CGPoint(x: -5, y: 14), control: CGPoint(x: 0, y: 11))
+        ctx.addQuadCurve(to: CGPoint(x: -10, y: 4), control: CGPoint(x: -7, y: 9)); ctx.closePath()
+        ctx.setFillColor(rgb(0.28, 0.38, 0.52)); ctx.fillPath()
+        // badan
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: 25, y: -0.5))
+        body.addCurve(to: CGPoint(x: 6, y: 7.5), control1: CGPoint(x: 22, y: 4), control2: CGPoint(x: 14, y: 7.5))
+        body.addCurve(to: CGPoint(x: -19, y: 1.6), control1: CGPoint(x: -4, y: 7.5), control2: CGPoint(x: -13, y: 4))
+        body.addLine(to: CGPoint(x: -19, y: -1.6))
+        body.addCurve(to: CGPoint(x: 6, y: -6.5), control1: CGPoint(x: -13, y: -4), control2: CGPoint(x: -4, y: -6.5))
+        body.addCurve(to: CGPoint(x: 25, y: -0.5), control1: CGPoint(x: 14, y: -6.5), control2: CGPoint(x: 22, y: -4)); body.closeSubpath()
+        ctx.saveGState(); ctx.addPath(body); ctx.clip()
+        ctx.drawLinearGradient(cachedGradient([rgb(0.92, 0.95, 0.98), rgb(0.80, 0.86, 0.92), rgb(0.40, 0.52, 0.66), rgb(0.24, 0.33, 0.47)], [0, 0.38, 0.62, 1]),
+                               start: CGPoint(x: 0, y: -7), end: CGPoint(x: 0, y: 8), options: [])
+        ctx.setFillColor(rgb(1, 1, 1, 0.22)); ctx.fillEllipse(in: CGRect(x: -6, y: 3.2, width: 18, height: 2.2))   // kilau di punggung
+        ctx.restoreGState()
+        ctx.setStrokeColor(rgb(0.15, 0.22, 0.34, 0.55)); ctx.setLineWidth(0.5); ctx.addPath(body); ctx.strokePath()
+        // sirip dada
+        ctx.move(to: CGPoint(x: 8, y: -4.5)); ctx.addQuadCurve(to: CGPoint(x: -4, y: -12), control: CGPoint(x: 4, y: -9))
+        ctx.addQuadCurve(to: CGPoint(x: 0, y: -4), control: CGPoint(x: -3, y: -7)); ctx.closePath()
+        ctx.setFillColor(rgb(0.36, 0.47, 0.62)); ctx.fillPath()
+        // insang
+        ctx.setStrokeColor(rgb(0.15, 0.22, 0.34, 0.6)); ctx.setLineWidth(0.55)
+        for k in 0..<3 { let gx = 9 - CGFloat(k) * 2.4; ctx.move(to: CGPoint(x: gx, y: 3.4)); ctx.addQuadCurve(to: CGPoint(x: gx - 0.4, y: -2.6), control: CGPoint(x: gx - 1.6, y: 0.4)) }
+        ctx.strokePath()
+        // mulut & gigi
+        ctx.setStrokeColor(rgb(0.1, 0.13, 0.2)); ctx.setLineWidth(0.7)
+        ctx.move(to: CGPoint(x: 24.2, y: -1.8)); ctx.addQuadCurve(to: CGPoint(x: 15, y: -3.2), control: CGPoint(x: 20, y: -4.2)); ctx.strokePath()
+        ctx.setFillColor(rgb(1, 1, 1))
+        for k in 0..<5 {
+            let u = CGFloat(k) / 4, tx = 23.2 - u * 7.4, ty = -2.0 - u * 1.1 - sin(u * .pi) * 0.7
+            ctx.move(to: CGPoint(x: tx, y: ty)); ctx.addLine(to: CGPoint(x: tx - 0.9, y: ty)); ctx.addLine(to: CGPoint(x: tx - 0.45, y: ty - 1.5)); ctx.closePath()
+        }
+        ctx.fillPath()
+        // mata
+        ctx.setFillColor(rgb(0.02, 0.03, 0.06)); ctx.fillEllipse(in: CGRect(x: 15.2, y: 1.6, width: 2.8, height: 2.8))
+        ctx.setFillColor(rgb(1, 1, 1, 0.95)); ctx.fillEllipse(in: CGRect(x: 16.2, y: 2.9, width: 0.9, height: 0.9))
+        ctx.restoreGState()
+    }
+
     private func drawSprite(_ ctx: CGContext, _ sp: Spr) {
+        if sp.e == "SHARK" {
+            guard sp.x > -50, sp.x < W + 50 else { return }
+            ctx.saveGState(); ctx.setAlpha(sp.a)
+            ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 30, y: sp.size / 30)
+            drawShark(ctx); ctx.restoreGState(); return
+        }
         guard let img = spriteImage(sp.e), sp.x > -40, sp.x < W + 40 else { return }
         ctx.saveGState(); ctx.setAlpha(sp.a)
         ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 22, y: sp.size / 22)
@@ -1798,9 +1857,17 @@ extension DecorView {
         ctx.restoreGState()
     }
 
+    /// Kucing punya 2 cameo terpisah: 0 = tikus dikejar, 1 = kucing putih datang. Dua-duanya jauh dari pojok kiri (terhalang tangan & tombol roket).
+    private func beginCameo() {
+        cameoT = 0.001; cameoX = 0; cameoAux = -1; cameoP = 0; loveEnd = false
+        cameoVar = Int.random(in: 0..<2)
+        loveM = cameoVar == 0 ? rnd(0.22, 0.4) * W : rnd(0.42, 0.62) * W   // 0: titik muncul tikus, 1: titik pertemuan kucing
+        if theme == .kucing, cameoVar == 0 { sparkles(x: loveM, y: 10, n: 10) }
+    }
+
     private func cameoDur() -> CGFloat {
         switch theme {
-        case .kucing: return (W + 30) / 85 + 9.2
+        case .kucing: return cameoVar == 0 ? (W + 30 - loveM) / 85 + 0.6 : 60
         case .akuarium: return 16
         case .langitMalam: return 10
         case .pelangi: return 9
@@ -1816,15 +1883,13 @@ extension DecorView {
         let mid = H / 2
         switch theme {
         case .kucing:
-            let mEnd = (W + 30) / 85
-            var out: [Spr] = []
-            if c < mEnd { out.append(Spr(e: "🐭", x: W + 15 - 85 * c, y: 8 + abs(sin(c * 20)) * 1.5, size: 13, rot: sin(c * 20) * 0.1)) }
-            else if cameoX > 0, c - mEnd > 1.2, c - mEnd < 6 { out.append(Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)) }
-            return out
+            if cameoVar == 0 { return [Spr(e: "🐭", x: loveM + 85 * c, y: 8 + abs(sin(c * 20)) * 1.5, size: 13, flip: true, rot: sin(c * 20) * 0.1)] }
+            if cameoP > 0, c - cameoP > 1.2, c - cameoP < 6 { return [Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)] }
+            return []
         case .pelangi:
             return [Spr(e: "🦄", x: -25 + (W + 50) * c / 9, y: mid + sin(c * 7) * 3, size: 24, flip: true, rot: sin(c * 7) * 0.08)]
         case .akuarium:
-            return [Spr(e: "🦈", x: W + 40 - (W + 80) * c / 16, y: mid + sin(c * 1.5) * 4, size: 27, flip: true, rot: sin(c * 1.5) * 0.05)]
+            return [Spr(e: "SHARK", x: W + 50 - (W + 100) * c / 16, y: mid + sin(c * 1.5) * 4, size: 30, flip: true, rot: sin(c * 1.5) * 0.05 + cos(c * 1.5) * 0.04)]
         case .langitMalam:
             return [Spr(e: "🧙‍♀️", x: -30 + (W + 60) * c / 10, y: H * 0.6 + sin(c * 2.2) * 4, size: 22, rot: -0.2)]
         case .kunangKunang:
@@ -1857,15 +1922,21 @@ extension DecorView {
         let c = cameoT, sp = cameoSprites(c).first
         switch theme {
         case .kucing:
-            let mEnd = (W + 30) / 85
-            if c < mEnd { chaseTime = 0.4; catTarget = max(10, min(W - 10, W + 15 - 85 * c)) }
-            else {
-                let lc = c - mEnd
-                if lc < 9 { chaseTime = 0.4; catTarget = catX }
-                if lc >= 0.6 && cameoX == 0 { cameoX = max(40, min(W - 40, catX + 44)); sparkles(x: cameoX, y: 12, n: 14) }
-                if cameoX > 0 && lc < 6.2 { catDir = cameoX > catX ? 1 : -1 }
-                if lc > 1.2 && lc < 6 { loveAcc += dt; if loveAcc > 0.25 { loveAcc = 0; hearts(x: (catX + cameoX) / 2, y: 20, n: 1) } }
-                if lc > 6.2 && cameoX > 0 { cameoX += 55 * (lc - 6.2) * dt }
+            if cameoVar == 0 {
+                // tikus berlari ke kanan, kucing mengejar
+                let mx = loveM + 85 * c
+                chaseTime = 0.4; catTarget = min(W - 10, mx)
+            } else if cameoP == 0 {
+                // kucing oranye berjalan ke titik pertemuan di tengah, baru kucing putih masuk dari kanan
+                chaseTime = 0.4; catTarget = loveM
+                if abs(catX - loveM) < 8 || c > 12 { cameoP = c; cameoX = W + 25; catTarget = catX }
+            } else {
+                let lc = c - cameoP, meet = min(W - 40, catX + 46)
+                chaseTime = 0.4; catTarget = catX
+                if lc < 8 && cameoX > meet && lc < 1000 && !loveEnd { cameoX = max(meet, cameoX - 70 * dt); if cameoX <= meet { cameoP = c - 8; sparkles(x: cameoX, y: 12, n: 10) } }
+                let love = c - cameoP - 8
+                if love >= 0 && love < 5.5 { catDir = cameoX > catX ? 1 : -1; loveAcc += dt; if loveAcc > 0.25 { loveAcc = 0; hearts(x: (catX + cameoX) / 2, y: 20, n: 1) } }
+                if love >= 5.5 { cameoX += 55 * dt; if cameoX > W + 30 { loveEnd = true } }
             }
         case .pelangi, .langitMalam, .aurora:
             if let sp, rnd(0, 1) < dt * 28 { sparkles(x: sp.x + rnd(-14, 4) * (sp.flip ? -1 : 1), y: sp.y + rnd(-5, 5), n: 1) }
@@ -1885,20 +1956,48 @@ extension DecorView {
             }
         default: break
         }
-        if c > cameoDur() { cameoT = 0; cameoX = 0; cameoAux = -1; if theme == .kucing { chaseTime = 0 }; cameoNext = rnd(300, 720) }
+        if c > cameoDur() || (theme == .kucing && cameoVar == 1 && loveEnd) { cameoT = 0; cameoX = 0; cameoAux = -1; if theme == .kucing { chaseTime = 0 }; cameoNext = rnd(300, 720) }
+    }
+
+    /// Lampu disko: sorot berputar dari bola disko + petak warna berkedip di seluruh Touch Bar.
+    private func drawDisco(_ ctx: CGContext, _ c: CGFloat) {
+        let rise = min(1, c / 0.8), drop = max(0, (c - 9.8) / 0.8), k = rise * (1 - drop)
+        guard k > 0.02 else { return }
+        ctx.saveGState(); ctx.setBlendMode(.plusLighter)
+        let step = Int(c * 5.5)
+        let cw: CGFloat = 26
+        for i in 0..<Int(W / cw) + 1 {
+            let h = (i &* 73856093) ^ (step &* 19349663), v = abs(h) % 100
+            if v < 38 { ctx.setFillColor(hsb(CGFloat(abs(h >> 5) % 100) / 100, 0.9, 1, 0.20 * k)); ctx.fill(CGRect(x: CGFloat(i) * cw, y: 0, width: cw, height: H)) }
+        }
+        let bx = W / 2, by = H + 4
+        for b in 0..<9 {
+            let a = c * (b % 2 == 0 ? 1.3 : -1.7) + CGFloat(b) * 0.7
+            let tx = bx + sin(a) * W * 0.55, w = 16 + 10 * abs(cos(a * 0.7))
+            ctx.move(to: CGPoint(x: bx - 2, y: by)); ctx.addLine(to: CGPoint(x: tx - w, y: 0)); ctx.addLine(to: CGPoint(x: tx + w, y: 0)); ctx.addLine(to: CGPoint(x: bx + 2, y: by)); ctx.closePath()
+            ctx.setFillColor(hsb(c * 0.25 + CGFloat(b) * 0.13, 0.85, 1, 0.16 * k)); ctx.fillPath()
+        }
+        if Int(c * 11) % 7 == 0 { ctx.setFillColor(rgb(1, 1, 1, 0.12 * k)); ctx.fill(bounds) }   // strobe tipis
+        for q in 0..<16 {   // kilau bintang kecil
+            let sx = CGFloat(abs((q &* 7919) ^ (step &* 104729)) % 1000) / 1000 * W, sy = CGFloat(abs((q &* 131) ^ (step &* 31)) % 100) / 100 * H
+            ctx.setFillColor(rgb(1, 1, 1, 0.85 * k)); ctx.fill(CGRect(x: sx - 0.7, y: sy - 0.7, width: 1.4, height: 1.4))
+        }
+        ctx.restoreGState()
     }
 
     private func drawCameo(_ ctx: CGContext) {
+        if theme == .equalizer { drawDisco(ctx, cameoT) }
         for sp in cameoSprites(cameoT) { drawSprite(ctx, sp) }
-        if theme == .kucing, cameoX > 0 {
-            let mEnd = (W + 30) / 85, lc = cameoT - mEnd
-            let pop = min(1, max(0, (lc - 0.6) / 0.35))
-            let hop = lc > 1.2 && lc < 6 ? abs(sin(lc * 6)) * 2 : 0
-            let sx = catX, sd = catDir, sy = catY, ss = catSpeed, sl = legPhase, sc = catScale
-            let walking = lc > 6.2
-            catWhite = true; catX = cameoX; catDir = walking ? 1 : (cameoX > sx ? -1 : 1); catY = hop; catSpeed = walking ? 40 : 0; legPhase = walking ? lc * 12 : sl; catScale = sc * (0.4 + 0.6 * pop)
+        if theme == .kucing, cameoVar == 1, cameoX > 0 {
+            let love = cameoP > 0 ? cameoT - cameoP - 8 : -1
+            let hop = love >= 1 && love < 5.5 ? abs(sin(love * 6)) * 2 : 0
+            let walkingIn = love < 0, walkingOut = love >= 5.5
+            let sx = catX, sd = catDir, sy = catY, ss = catSpeed, sl = legPhase
+            catWhite = true; catX = cameoX
+            catDir = walkingIn ? -1 : (walkingOut ? 1 : (cameoX > sx ? -1 : 1))
+            catY = hop; catSpeed = (walkingIn || walkingOut) ? 45 : 0; legPhase = (walkingIn || walkingOut) ? cameoT * 12 : sl
             drawCat(ctx)
-            catWhite = false; catX = sx; catDir = sd; catY = sy; catSpeed = ss; legPhase = sl; catScale = sc
+            catWhite = false; catX = sx; catDir = sd; catY = sy; catSpeed = ss; legPhase = sl
         }
     }
 
