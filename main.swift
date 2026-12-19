@@ -75,6 +75,7 @@ final class AudioCapture {
     private var procID: AudioDeviceIOProcID?
     private var sampleRate: Double = 48000
     private let queue = DispatchQueue(label: "rocketbar.audio", qos: .userInteractive)
+    private let ctl = DispatchQueue(label: "rocketbar.audio.ctl", qos: .utility)   // start/stop di antrean sendiri: dialog izin tidak membekukan UI
 
     // FFT
     private let N = 2048
@@ -127,7 +128,12 @@ final class AudioCapture {
         return u.takeRetainedValue() as String
     }
 
-    func start() {
+    func start() { ctl.async { self.startImpl() } }
+    func stop() { ctl.async { self.stopImpl() } }
+    /// Dipakai saat quit: tunggu sebentar saja, jangan sampai macet kalau dialog izin audio sedang terbuka.
+    func stopSync() { let sem = DispatchSemaphore(value: 0); ctl.async { self.stopImpl(); sem.signal() }; _ = sem.wait(timeout: .now() + 0.4) }
+
+    private func startImpl() {
         guard !running else { return }
         guard #available(macOS 14.2, *) else { return }
         let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -160,7 +166,7 @@ final class AudioCapture {
         running = true
     }
 
-    func stop() {
+    private func stopImpl() {
         guard running || tapID != kAudioObjectUnknown || aggID != kAudioObjectUnknown else { return }
         teardown()
         lock.lock(); bandsBuf = [Float](repeating: 0, count: AudioCapture.bandCount); lastLoud = 0; lock.unlock()
@@ -1844,11 +1850,26 @@ extension DecorView {
     }
 
     private func drawSprite(_ ctx: CGContext, _ sp: Spr) {
-        if sp.e == "SHARK" {
-            guard sp.x > -50, sp.x < W + 50 else { return }
+        if sp.e.count > 2 && sp.e.unicodeScalars.allSatisfy({ $0.isASCII }) {   // karakter vektor buatan sendiri
+            guard sp.x > -90, sp.x < W + 90 else { return }
+            spriteT = t
             ctx.saveGState(); ctx.setAlpha(sp.a)
             ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 30, y: sp.size / 30)
-            drawShark(ctx); ctx.restoreGState(); return
+            switch sp.e {
+            case "SHARK": drawShark(ctx)
+            case "UNICORN": drawUnicorn(ctx)
+            case "WITCH": drawWitch(ctx)
+            case "FAIRY": drawFairy(ctx)
+            case "DEER": drawDeer(ctx, rudolph: false)
+            case "DEERR": drawDeer(ctx, rudolph: true)
+            case "SLEIGH": drawSleigh(ctx)
+            case "ASTRO": drawAstronaut(ctx)
+            case "DOLPHIN": drawDolphin(ctx)
+            case "DANCER": drawDancer(ctx)
+            case "BALL": drawDiscoBall(ctx)
+            default: break
+            }
+            ctx.restoreGState(); return
         }
         guard let img = spriteImage(sp.e), sp.x > -40, sp.x < W + 40 else { return }
         ctx.saveGState(); ctx.setAlpha(sp.a)
@@ -1887,24 +1908,24 @@ extension DecorView {
             if cameoP > 0, c - cameoP > 1.2, c - cameoP < 6 { return [Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)] }
             return []
         case .pelangi:
-            return [Spr(e: "🦄", x: -25 + (W + 50) * c / 9, y: mid + sin(c * 7) * 3, size: 24, flip: true, rot: sin(c * 7) * 0.08)]
+            return [Spr(e: "UNICORN", x: -30 + (W + 60) * c / 9, y: mid - 2 + sin(c * 7) * 1.5, size: 21)]
         case .akuarium:
             return [Spr(e: "SHARK", x: W + 50 - (W + 100) * c / 16, y: mid + sin(c * 1.5) * 4, size: 30, flip: true, rot: sin(c * 1.5) * 0.05 + cos(c * 1.5) * 0.04)]
         case .langitMalam:
-            return [Spr(e: "🧙‍♀️", x: -30 + (W + 60) * c / 10, y: H * 0.6 + sin(c * 2.2) * 4, size: 22, rot: -0.2)]
+            return [Spr(e: "WITCH", x: -35 + (W + 70) * c / 10, y: H * 0.52 + sin(c * 2.2) * 4, size: 26, rot: 0.08 + cos(c * 2.2) * 0.05)]
         case .kunangKunang:
-            return [Spr(e: "🧚‍♀️", x: W + 30 - (W + 60) * c / 12, y: mid + sin(c * 2.6) * 7, size: 22)]
+            return [Spr(e: "FAIRY", x: W + 30 - (W + 60) * c / 12, y: mid + sin(c * 2.6) * 5, size: 27, flip: true, rot: -cos(c * 2.6) * 0.12)]
         case .aurora:
             let x = -150 + (W + 300) * c / 12, y = H * 0.55 + sin(c * 1.6) * 4
-            return [Spr(e: "🦌", x: x, y: y, size: 19), Spr(e: "🦌", x: x - 22, y: y + sin(c * 9) * 0.8, size: 19),
-                    Spr(e: "🛷", x: x - 52, y: y - 1, size: 20), Spr(e: "🎅", x: x - 52, y: y + 5, size: 13)]
+            return [Spr(e: "DEERR", x: x, y: y, size: 26), Spr(e: "DEER", x: x - 22, y: y + sin(c * 9) * 0.8, size: 26),
+                    Spr(e: "SLEIGH", x: x - 52, y: y - 1, size: 28)]
         case .luarAngkasa:
-            return [Spr(e: "🧑‍🚀", x: -30 + (W + 60) * c / 14, y: mid + sin(c * 0.9) * 5, size: 22, rot: c * 0.8)]
+            return [Spr(e: "ASTRO", x: -30 + (W + 60) * c / 14, y: mid + sin(c * 0.9) * 4, size: 24, rot: sin(c * 0.8) * 0.45)]
         case .equalizer:
             let rise = min(1, c / 0.8), drop = max(0, (c - 9.8) / 0.8)
             let lift = rise * (1 - drop)
-            var out = [Spr(e: "🪩", x: W / 2, y: H + 6 - 14 * lift, size: 17, rot: sin(c * 3) * 0.2),
-                       Spr(e: "🕺", x: W / 2 + sin(c * 1.5) * 30, y: mid - 26 * (1 - lift) + abs(sin(c * 9)) * 3, size: 24, rot: sin(c * 9) * 0.18)]
+            var out = [Spr(e: "BALL", x: W / 2, y: H + 6 - 14 * lift, size: 30),
+                       Spr(e: "DANCER", x: W / 2 + sin(c * 1.5) * 30, y: mid - 28 * (1 - lift) - 1, size: 22)]
             for k in 0..<3 { out.append(Spr(e: "🎶", x: W / 2 + (k == 0 ? -46 : k == 1 ? 50 : 82), y: (c * 14 + CGFloat(k) * 11).truncatingRemainder(dividingBy: H), size: 11, a: lift * 0.9)) }
             return out
         case .sunset:
@@ -1913,7 +1934,7 @@ extension DecorView {
             let k = Int(lc / 3.2), u = (lc - CGFloat(k) * 3.2) / 1.6
             guard u <= 1, k < 4 else { return [] }
             let amp = H - 14
-            return [Spr(e: "🐬", x: 60 + lc * (W - 120) / 12.5, y: 4 + sin(u * .pi) * amp, size: 20, flip: true, rot: atan2(cos(u * .pi) * amp * .pi, 128))]
+            return [Spr(e: "DOLPHIN", x: 60 + lc * (W - 120) / 12.5, y: 4 + sin(u * .pi) * amp, size: 26, rot: atan2(cos(u * .pi) * amp * .pi, 128))]
         }
     }
 
@@ -1939,9 +1960,11 @@ extension DecorView {
                 if love >= 5.5 { cameoX += 55 * dt; if cameoX > W + 30 { loveEnd = true } }
             }
         case .pelangi, .langitMalam, .aurora:
-            if let sp, rnd(0, 1) < dt * 28 { sparkles(x: sp.x + rnd(-14, 4) * (sp.flip ? -1 : 1), y: sp.y + rnd(-5, 5), n: 1) }
+            let tr = theme == .aurora ? cameoSprites(c).last : sp
+            let back: CGFloat = theme == .pelangi ? -22 : (theme == .langitMalam ? -26 : -22)
+            if let tr, rnd(0, 1) < dt * 30 { sparkles(x: tr.x + back + rnd(-6, 4), y: tr.y + rnd(-7, 5), n: 1) }
         case .kunangKunang:
-            if let sp { attractX = sp.x; attractTime = 1; if rnd(0, 1) < dt * 24 { sparkles(x: sp.x + rnd(-4, 12), y: sp.y + rnd(-6, 2), n: 1) } }
+            if let sp { attractX = sp.x; attractTime = 1; if rnd(0, 1) < dt * 30 { sparkles(x: sp.x + rnd(4, 16), y: sp.y + rnd(-8, 4), n: 1) } }
         case .akuarium:
             if let sp {
                 for i in fish.indices where abs(fish[i].x - sp.x) < 80 { fish[i].life = 1.2; fish[i].vx = (fish[i].x < sp.x ? -1 : 1) * abs(fish[i].vx) }
@@ -2623,7 +2646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         decor.savePet()
-        AudioCapture.shared.stop()
+        AudioCapture.shared.stopSync()
         TouchBarSystem.dismiss(bar)
         TouchBarSystem.setControlStripPresence(trayId, false)
     }

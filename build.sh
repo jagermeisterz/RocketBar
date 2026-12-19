@@ -25,7 +25,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-swiftc -O main.swift -o "$APP/Contents/MacOS/HiasanTouchBar" -framework Cocoa
+swiftc -O main.swift Sprites.swift -o "$APP/Contents/MacOS/HiasanTouchBar" -framework Cocoa
 mkdir -p "$APP/Contents/Resources" && cp Icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force -s - "$APP"
 echo "Selesai: $(pwd)/$APP"
