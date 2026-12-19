@@ -420,6 +420,7 @@ final class DecorView: NSView {
     private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
     private var cameoT: CGFloat = 0, cameoNext: CGFloat = 180, cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = -1
     private var catWhite = false
+    private var holdStart: Double = 0, holdX: CGFloat = 0   // tahan di samping tombol roket 3 dtk -> cameo
     private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
     // Menu 🚀: tap untuk memanjangkan menu berisi ✕ dan pintasan semua tema.
     var onHide: (() -> Void)?
@@ -557,6 +558,10 @@ final class DecorView: NSView {
         t += dt
         step(dt)
         if eggT > 0 { eggT += dt; if eggT > 4.3 { eggT = 0 } }
+        if holdStart > 0 {
+            if mode != .animation || launching || menuT > 0.05 || cameoT > 0 { holdStart = 0 }
+            else if now - holdStart >= 3 { holdStart = 0; cameoT = 0.001; cameoX = 0; cameoAux = -1; sparkles(x: holdX, y: H / 2, n: 18) }
+        }
         needsDisplay = true
         displayIfNeeded()                   // gambar langsung di frame ini, bukan menunggu siklus berikutnya
     }
@@ -666,8 +671,8 @@ final class DecorView: NSView {
 
     override func touchesBegan(with event: NSEvent) { handle(event, began: true) }
     override func touchesMoved(with event: NSEvent) { handle(event, began: false) }
-    override func touchesEnded(with event: NSEvent) { holdIdx = -1 }
-    override func touchesCancelled(with event: NSEvent) { holdIdx = -1 }
+    override func touchesEnded(with event: NSEvent) { holdIdx = -1; holdStart = 0 }
+    override func touchesCancelled(with event: NSEvent) { holdIdx = -1; holdStart = 0 }
 
     private func handle(_ event: NSEvent, began: Bool) {
         if eggT > 0 { return }
@@ -687,6 +692,10 @@ final class DecorView: NSView {
                 continue
             }
             if began { registerTap() }
+            // area tepat di kanan tombol roket: tahan 3 detik memunculkan easter egg tema ini
+            let inZone = p.x > slot + 1 && p.x < slot + 56 && menuT < 0.05
+            if began, inZone, !launching, cameoT == 0, eggT == 0 { holdStart = CACurrentMediaTime(); holdX = p.x }
+            else if !began, holdStart > 0, !inZone { holdStart = 0 }
             let x = p.x, y = min(max(p.y, 4), H - 4)
             switch theme {
             case .akuarium:
@@ -744,6 +753,16 @@ final class DecorView: NSView {
         drawLaunch(ctx)
         if mode == .animation { drawCloseButton(ctx) }
         if eggT > 0 { drawEgg(ctx) }
+        if holdStart > 0 {   // cincin progres tahan 3 detik
+            let h = min(1, CGFloat(CACurrentMediaTime() - holdStart) / 3)
+            if h > 0.12 {
+                ctx.saveGState(); ctx.setLineCap(.round); ctx.setLineWidth(2)
+                ctx.setStrokeColor(rgb(1, 1, 1, 0.18 + 0.2 * h)); ctx.strokeEllipse(in: CGRect(x: holdX - 9, y: H / 2 - 9, width: 18, height: 18))
+                ctx.setStrokeColor(hsb(0.08 + 0.5 * h, 0.55, 1, 0.95))
+                ctx.addArc(center: CGPoint(x: holdX, y: H / 2), radius: 9, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi * h, clockwise: true); ctx.strokePath()
+                ctx.restoreGState()
+            }
+        }
     }
 
     private func renderScene(_ ctx: CGContext) {
