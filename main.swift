@@ -195,12 +195,13 @@ final class AudioCapture {
             let frames = Int(b.mDataByteSize) / 4 / ch
             mono = (0..<frames).map { i in var v: Float = 0; for c in 0..<ch { v += p[i * ch + c] }; return v / Float(ch) }
         }
-        let g = currentGain()
-        if g < 0.999 { for i in mono.indices { mono[i] *= g } }
+        // "ada suara" dinilai dari sinyal SEBELUM volume: musik jalan tapi volume 0/mute -> bar rata, bukan animasi idle
         var sum: Float = 0
         for v in mono { sum += v * v }
         let rms = (sum / Float(max(1, mono.count))).squareRoot()
         if rms > 0.0012 { lock.lock(); lastLoud = CACurrentMediaTime(); lock.unlock() }
+        let g = currentGain()
+        if g < 0.999 { for i in mono.indices { mono[i] *= g } }
         samples.append(contentsOf: mono)
         while samples.count >= N {
             analyze()
