@@ -401,7 +401,7 @@ func cachedGradient(_ colors: [CGColor], _ locs: [CGFloat]) -> CGGradient {
 // MARK: - View hiasan
 
 final class DecorView: NSView {
-    var theme: Theme { didSet { particles.removeAll(); builtW = 0; fade = 1; needsDisplay = true; syncAudio(); cameoT = 0; cameoX = 0; cameoAux = -1; cameoNext = UserDefaults.standard.bool(forKey: "cameoNow") ? 3 : rnd(120, 300) } }
+    var theme: Theme { didSet { particles.removeAll(); builtW = 0; fade = 1; needsDisplay = true; syncAudio(); cameoT = 0; cameoX = 0; cameoAux = 0; cameoNext = UserDefaults.standard.bool(forKey: "cameoNow") ? 3 : rnd(305, 800) } }
     private var fade: CGFloat = 0
 
     private var t: CGFloat = 0
@@ -424,8 +424,9 @@ final class DecorView: NSView {
     private var paused = false { didSet { if paused != oldValue { syncAudio() } } }
     private var audioChecked = false
     private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
-    private var cameoT: CGFloat = 0, cameoNext: CGFloat = 180, cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = -1
+    private var cameoT: CGFloat = 0, cameoNext: CGFloat = CGFloat.random(in: 305...800), cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = 0
     private var catWhite = false
+    private var sagaPhase = 0, sagaT: CGFloat = 0, mouseX: CGFloat = 0, catSquash: CGFloat = 1
     private var cameoVar = 0, cameoP: CGFloat = 0, loveM: CGFloat = 0, loveEnd = false
     private var holdStart: Double = 0, holdX: CGFloat = 0   // tahan di samping tombol roket 3 dtk -> cameo
     private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
@@ -553,7 +554,7 @@ final class DecorView: NSView {
     @objc private func tick() {
         let now = CACurrentMediaTime()
         if paused { last = now; return }    // layar tidur/terkunci: tidak perlu menggambar
-        if !audioChecked, window != nil { audioChecked = true; syncAudio() }
+        if !audioChecked, window != nil { audioChecked = true; syncAudio(); if UserDefaults.standard.bool(forKey: "cameoNow") { cameoNext = 3 } }
         // ~60 fps (sama dengan refresh Touch Bar); turun ke 30 fps saat Low Power Mode
         if now - last < (ProcessInfo.processInfo.isLowPowerModeEnabled ? 0.0325 : 0.0145) { return }
         let dt = CGFloat(min(now - last, 0.05))
@@ -824,11 +825,12 @@ final class DecorView: NSView {
             if clouds[i].x > W + 30 { clouds[i].x = -30 }
         }
 
+        if cameoT > 0 && theme == .kucing && cameoVar == 0 && sagaPhase >= 1 { return }   // saga tikus: kucing digerakkan skrip
         // kucing: kejar jari kalau disentuh, kalau tidak ikuti kupu-kupu
         chaseTime -= dt; pounceCooldown -= dt
         let target = chaseTime > 0 ? catTarget : bfX - (bfVX >= 0 ? 22 : -22)
         let dx = target - catX
-        let want: CGFloat = abs(dx) < 5 ? 0 : (chaseTime > 0 ? (cameoT > 0 ? 105 : 75) : min(30, abs(dx) * 0.6))
+        let want: CGFloat = abs(dx) < 5 ? 0 : (chaseTime > 0 ? (cameoT > 0 ? 130 : 75) : min(30, abs(dx) * 0.6))
         catSpeed += (want - catSpeed) * min(1, dt * 6)
         if abs(dx) >= 5 { catDir = dx > 0 ? 1 : -1 }
         catX += catDir * catSpeed * dt
@@ -896,7 +898,7 @@ final class DecorView: NSView {
         let bob = moving ? abs(sin(legPhase)) * 0.8 : sin(t * 2) * 0.3
         ctx.saveGState()
         ctx.translateBy(x: catX, y: 2.5 + catY)
-        ctx.scaleBy(x: catDir * catScale, y: catScale)
+        ctx.scaleBy(x: catDir * catScale, y: catScale * catSquash)
 
         // ekor bergoyang
         let sway = sin(t * (moving ? 6 : 2.5)) * 3
@@ -1779,7 +1781,6 @@ extension DecorView {
 
     // MARK: Cameo otomatis (kejutan langka, muncul sendiri di tiap tema animasi)
 
-    private struct Spr { var e: String; var x: CGFloat; var y: CGFloat; var size: CGFloat = 22; var flip = false; var rot: CGFloat = 0; var a: CGFloat = 1 }
     private static var spriteCache: [String: CGImage] = [:]
 
     private func spriteImage(_ e: String) -> CGImage? {
@@ -1798,7 +1799,7 @@ extension DecorView {
     }
 
     /// Hiu gambar sendiri (menghadap kanan): badan ramping bergradasi, perut putih, sirip punggung & dada, ekor bergoyang, insang, mata, mulut bergigi.
-    private func drawShark(_ ctx: CGContext) {
+    private func drawShark(_ ctx: CGContext, mouth m: CGFloat = 0) {
         let sw = sin(t * 7) * 0.32
         ctx.saveGState(); ctx.scaleBy(x: 0.92, y: 0.92)
         // ekor (berayun di pangkalnya)
@@ -1843,148 +1844,33 @@ extension DecorView {
             ctx.move(to: CGPoint(x: tx, y: ty)); ctx.addLine(to: CGPoint(x: tx - 0.9, y: ty)); ctx.addLine(to: CGPoint(x: tx - 0.45, y: ty - 1.5)); ctx.closePath()
         }
         ctx.fillPath()
+        // mulut terbuka (menelan ikan)
+        if m > 0.02 {
+            let ang = m * 0.62, hinge = CGPoint(x: 15, y: -3.2), ux: CGFloat = 25.4, uy: CGFloat = -0.6
+            func rot(_ x: CGFloat, _ y: CGFloat) -> CGPoint { let dx = x - hinge.x, dy = y - hinge.y; return pt(hinge.x + dx * cos(ang) + dy * sin(ang), hinge.y - dx * sin(ang) + dy * cos(ang)) }
+            let lower = rot(24.4, -2.4), lowerB = rot(23, -5.6), lowerC = rot(15, -6.2)
+            sFill(ctx, rgb(0.42, 0.04, 0.1), sPath { w in w.move(to: hinge); w.addLine(to: pt(ux, uy)); w.addLine(to: lower); w.closeSubpath() })
+            sFill(ctx, rgb(0.95, 0.4, 0.5), sPath { w in w.move(to: pt(hinge.x + 2, hinge.y)); w.addQuadCurve(to: pt(lower.x - 4, lower.y + 0.6), control: pt(18, (hinge.y + lower.y) / 2 + 1)); w.addLine(to: pt(hinge.x + 2, hinge.y - 0.5)); w.closeSubpath() })
+            let jaw = sPath { w in w.move(to: hinge); w.addLine(to: lower); w.addLine(to: lowerB); w.addLine(to: lowerC); w.closeSubpath() }
+            sGrad(ctx, jaw, [rgb(0.96, 0.98, 1), rgb(0.78, 0.85, 0.92)], [0, 1], pt(0, -2), pt(0, -8), outline: rgb(0.15, 0.22, 0.34, 0.55))
+            ctx.setFillColor(rgb(1, 1, 1))
+            for k in 0..<6 {
+                let u = CGFloat(k) / 5, ux2 = 24.4 - u * 8.4
+                ctx.move(to: pt(ux2, uy - 0.4 - u * 2.4)); ctx.addLine(to: pt(ux2 - 1.1, uy - 0.4 - u * 2.4)); ctx.addLine(to: pt(ux2 - 0.5, uy - 2.4 - u * 2.4)); ctx.closePath()   // gigi atas
+                let lp = rot(ux2, -2.5 - u * 0.7)
+                ctx.move(to: pt(lp.x, lp.y)); ctx.addLine(to: pt(lp.x - 1.1, lp.y)); ctx.addLine(to: pt(lp.x - 0.5, lp.y + 2.3)); ctx.closePath()   // gigi bawah
+            }
+            ctx.fillPath()
+        }
         // mata
         ctx.setFillColor(rgb(0.02, 0.03, 0.06)); ctx.fillEllipse(in: CGRect(x: 15.2, y: 1.6, width: 2.8, height: 2.8))
         ctx.setFillColor(rgb(1, 1, 1, 0.95)); ctx.fillEllipse(in: CGRect(x: 16.2, y: 2.9, width: 0.9, height: 0.9))
         ctx.restoreGState()
     }
 
-    private func drawSprite(_ ctx: CGContext, _ sp: Spr) {
-        if sp.e.count > 2 && sp.e.unicodeScalars.allSatisfy({ $0.isASCII }) {   // karakter vektor buatan sendiri
-            guard sp.x > -90, sp.x < W + 90 else { return }
-            spriteT = t
-            ctx.saveGState(); ctx.setAlpha(sp.a)
-            ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 30, y: sp.size / 30)
-            switch sp.e {
-            case "SHARK": drawShark(ctx)
-            case "UNICORN": drawUnicorn(ctx)
-            case "WITCH": drawWitch(ctx)
-            case "FAIRY": drawFairy(ctx)
-            case "DEER": drawDeer(ctx, rudolph: false)
-            case "DEERR": drawDeer(ctx, rudolph: true)
-            case "SLEIGH": drawSleigh(ctx)
-            case "ASTRO": drawAstronaut(ctx)
-            case "DOLPHIN": drawDolphin(ctx)
-            case "DANCER": drawDancer(ctx)
-            case "BALL": drawDiscoBall(ctx)
-            default: break
-            }
-            ctx.restoreGState(); return
-        }
-        guard let img = spriteImage(sp.e), sp.x > -40, sp.x < W + 40 else { return }
-        ctx.saveGState(); ctx.setAlpha(sp.a)
-        ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 22, y: sp.size / 22)
-        ctx.draw(img, in: CGRect(x: -14, y: -14, width: 28, height: 28))
-        ctx.restoreGState()
-    }
-
-    /// Kucing punya 2 cameo terpisah: 0 = tikus dikejar, 1 = kucing putih datang. Dua-duanya jauh dari pojok kiri (terhalang tangan & tombol roket).
-    private func beginCameo() {
-        cameoT = 0.001; cameoX = 0; cameoAux = -1; cameoP = 0; loveEnd = false
-        cameoVar = Int.random(in: 0..<2)
-        loveM = cameoVar == 0 ? rnd(0.22, 0.4) * W : rnd(0.42, 0.62) * W   // 0: titik muncul tikus, 1: titik pertemuan kucing
-        if theme == .kucing, cameoVar == 0 { sparkles(x: loveM, y: 10, n: 10) }
-    }
-
-    private func cameoDur() -> CGFloat {
-        switch theme {
-        case .kucing: return cameoVar == 0 ? (W + 30 - loveM) / 85 + 0.6 : 60
-        case .akuarium: return 16
-        case .langitMalam: return 10
-        case .pelangi: return 9
-        case .kunangKunang: return 12
-        case .aurora: return 12
-        case .luarAngkasa: return 14
-        case .equalizer: return 11
-        case .sunset: return 13
-        }
-    }
-
-    private func cameoSprites(_ c: CGFloat) -> [Spr] {
-        let mid = H / 2
-        switch theme {
-        case .kucing:
-            if cameoVar == 0 { return [Spr(e: "🐭", x: loveM + 85 * c, y: 8 + abs(sin(c * 20)) * 1.5, size: 13, flip: true, rot: sin(c * 20) * 0.1)] }
-            if cameoP > 0, c - cameoP > 1.2, c - cameoP < 6 { return [Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)] }
-            return []
-        case .pelangi:
-            return [Spr(e: "UNICORN", x: -30 + (W + 60) * c / 9, y: mid - 2 + sin(c * 7) * 1.5, size: 21)]
-        case .akuarium:
-            return [Spr(e: "SHARK", x: W + 50 - (W + 100) * c / 16, y: mid + sin(c * 1.5) * 4, size: 30, flip: true, rot: sin(c * 1.5) * 0.05 + cos(c * 1.5) * 0.04)]
-        case .langitMalam:
-            return [Spr(e: "WITCH", x: -35 + (W + 70) * c / 10, y: H * 0.52 + sin(c * 2.2) * 4, size: 26, rot: 0.08 + cos(c * 2.2) * 0.05)]
-        case .kunangKunang:
-            return [Spr(e: "FAIRY", x: W + 30 - (W + 60) * c / 12, y: mid + sin(c * 2.6) * 5, size: 27, flip: true, rot: -cos(c * 2.6) * 0.12)]
-        case .aurora:
-            let x = -150 + (W + 300) * c / 12, y = H * 0.55 + sin(c * 1.6) * 4
-            return [Spr(e: "DEERR", x: x, y: y, size: 26), Spr(e: "DEER", x: x - 22, y: y + sin(c * 9) * 0.8, size: 26),
-                    Spr(e: "SLEIGH", x: x - 52, y: y - 1, size: 28)]
-        case .luarAngkasa:
-            return [Spr(e: "ASTRO", x: -30 + (W + 60) * c / 14, y: mid + sin(c * 0.9) * 4, size: 24, rot: sin(c * 0.8) * 0.45)]
-        case .equalizer:
-            let rise = min(1, c / 0.8), drop = max(0, (c - 9.8) / 0.8)
-            let lift = rise * (1 - drop)
-            var out = [Spr(e: "BALL", x: W / 2, y: H + 6 - 14 * lift, size: 30),
-                       Spr(e: "DANCER", x: W / 2 + sin(c * 1.5) * 30, y: mid - 28 * (1 - lift) - 1, size: 22)]
-            for k in 0..<3 { out.append(Spr(e: "🎶", x: W / 2 + (k == 0 ? -46 : k == 1 ? 50 : 82), y: (c * 14 + CGFloat(k) * 11).truncatingRemainder(dividingBy: H), size: 11, a: lift * 0.9)) }
-            return out
-        case .sunset:
-            let lc = c - 0.5
-            guard lc > 0 else { return [] }
-            let k = Int(lc / 3.2), u = (lc - CGFloat(k) * 3.2) / 1.6
-            guard u <= 1, k < 4 else { return [] }
-            let amp = H - 14
-            return [Spr(e: "DOLPHIN", x: 60 + lc * (W - 120) / 12.5, y: 4 + sin(u * .pi) * amp, size: 26, rot: atan2(cos(u * .pi) * amp * .pi, 128))]
-        }
-    }
-
-    private func stepCameo(_ dt: CGFloat) {
-        cameoT += dt
-        let c = cameoT, sp = cameoSprites(c).first
-        switch theme {
-        case .kucing:
-            if cameoVar == 0 {
-                // tikus berlari ke kanan, kucing mengejar
-                let mx = loveM + 85 * c
-                chaseTime = 0.4; catTarget = min(W - 10, mx)
-            } else if cameoP == 0 {
-                // kucing oranye berjalan ke titik pertemuan di tengah, baru kucing putih masuk dari kanan
-                chaseTime = 0.4; catTarget = loveM
-                if abs(catX - loveM) < 8 || c > 12 { cameoP = c; cameoX = W + 25; catTarget = catX }
-            } else {
-                let lc = c - cameoP, meet = min(W - 40, catX + 46)
-                chaseTime = 0.4; catTarget = catX
-                if lc < 8 && cameoX > meet && lc < 1000 && !loveEnd { cameoX = max(meet, cameoX - 70 * dt); if cameoX <= meet { cameoP = c - 8; sparkles(x: cameoX, y: 12, n: 10) } }
-                let love = c - cameoP - 8
-                if love >= 0 && love < 5.5 { catDir = cameoX > catX ? 1 : -1; loveAcc += dt; if loveAcc > 0.25 { loveAcc = 0; hearts(x: (catX + cameoX) / 2, y: 20, n: 1) } }
-                if love >= 5.5 { cameoX += 55 * dt; if cameoX > W + 30 { loveEnd = true } }
-            }
-        case .pelangi, .langitMalam, .aurora:
-            let tr = theme == .aurora ? cameoSprites(c).last : sp
-            let back: CGFloat = theme == .pelangi ? -22 : (theme == .langitMalam ? -26 : -22)
-            if let tr, rnd(0, 1) < dt * 30 { sparkles(x: tr.x + back + rnd(-6, 4), y: tr.y + rnd(-7, 5), n: 1) }
-        case .kunangKunang:
-            if let sp { attractX = sp.x; attractTime = 1; if rnd(0, 1) < dt * 30 { sparkles(x: sp.x + rnd(4, 16), y: sp.y + rnd(-8, 4), n: 1) } }
-        case .akuarium:
-            if let sp {
-                for i in fish.indices where abs(fish[i].x - sp.x) < 80 { fish[i].life = 1.2; fish[i].vx = (fish[i].x < sp.x ? -1 : 1) * abs(fish[i].vx) }
-                if rnd(0, 1) < dt * 4 { particles.append(P(x: sp.x - 14, y: sp.y, vy: rnd(10, 22), size: rnd(0.8, 1.8), phase: rnd(0, 6.3), life: 10, kind: 0)) }
-            }
-        case .sunset:
-            let lc = c - 0.5
-            if lc > 0 {
-                let k = Int(lc / 3.2), u = (lc - CGFloat(k) * 3.2) / 1.6, px = 60 + lc * (W - 120) / 12.5
-                if u > 1 && cameoAux != k * 2 + 1 && k < 4 { cameoAux = k * 2 + 1; sparkles(x: px, y: 3, n: 8) }
-                if u < 0.04 && cameoAux != k * 2 && k < 4 { cameoAux = k * 2; sparkles(x: px, y: 3, n: 8) }
-            }
-        default: break
-        }
-        if c > cameoDur() || (theme == .kucing && cameoVar == 1 && loveEnd) { cameoT = 0; cameoX = 0; cameoAux = -1; if theme == .kucing { chaseTime = 0 }; cameoNext = rnd(300, 720) }
-    }
-
     /// Lampu disko: sorot berputar dari bola disko + petak warna berkedip di seluruh Touch Bar.
     private func drawDisco(_ ctx: CGContext, _ c: CGFloat) {
-        let rise = min(1, c / 0.8), drop = max(0, (c - 9.8) / 0.8), k = rise * (1 - drop)
+        let k = sstep(0, 0.8, c) * (1 - sstep(16.6, 17.4, c))
         guard k > 0.02 else { return }
         ctx.saveGState(); ctx.setBlendMode(.plusLighter)
         let step = Int(c * 5.5)
@@ -2008,8 +1894,416 @@ extension DecorView {
         ctx.restoreGState()
     }
 
+    // MARK: Cameo otomatis v2 (koreografi per tema, muncul sendiri secara acak, jarang)
+
+    private struct Spr { var e: String; var x: CGFloat; var y: CGFloat; var size: CGFloat = 22; var flip = false; var rot: CGFloat = 0; var a: CGFloat = 1; var sx: CGFloat = 1; var sy: CGFloat = 1; var p: CGFloat = 0 }
+
+    private func bit(_ n: Int) -> Bool { cameoAux & (1 << n) != 0 }
+    private func setBit(_ n: Int) { cameoAux |= (1 << n) }
+    private func cameoSprite(_ id: String, _ c: CGFloat) -> Spr? { cameoSprites(c).first { $0.e == id } }
+
+    private func drawSprite(_ ctx: CGContext, _ sp: Spr) {
+        if sp.e == "FLASH" { ctx.setFillColor(rgb(1, 1, 1, sp.a)); ctx.fill(bounds); return }
+        if sp.e == "DISCO" { drawDisco(ctx, sp.p); return }
+        if sp.e == "TRAIL" { drawUnicornTrail(ctx, sp.p, sp.a); return }
+        if sp.e.count > 2 && sp.e.unicodeScalars.allSatisfy({ $0.isASCII }) {   // karakter vektor buatan sendiri
+            guard sp.x > -130, sp.x < W + 130 else { return }
+            spriteT = t
+            ctx.saveGState(); ctx.setAlpha(sp.a)
+            ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot)
+            ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.sx * sp.size / 30, y: sp.sy * sp.size / 30)
+            if sp.e.hasPrefix("BURST|") { drawBurst(ctx, String(sp.e.dropFirst(6)), sp.p, rgb(1, 0.9, 0.25)) } else {
+                switch sp.e {
+                case "SHARK": drawShark(ctx, mouth: sp.p)
+                case "FISH0": drawSmallFish(ctx, hue: 0.06)
+                case "FISH1": drawSmallFish(ctx, hue: 0.55)
+                case "FISH2": drawSmallFish(ctx, hue: 0.14)
+                case "UNICORNF": drawUnicorn(ctx, flying: true)
+                case "SUN": drawSun(ctx, 7)
+                case "RRINGS": drawRainbowRings(ctx)
+                case "WITCH": drawWitch(ctx)
+                case "CIRCLE": drawMagicCircle(ctx, sp.p)
+                case "PHOENIX": drawPhoenix(ctx)
+                case "FAIRY": drawFairy(ctx)
+                case "FLOWER": drawFlower(ctx, sp.p)
+                case "BFLY": drawSmallButterfly(ctx, hue: sp.p)
+                case "DEER": drawDeer(ctx, rudolph: false)
+                case "DEERR": drawDeer(ctx, rudolph: true)
+                case "SLEIGH": drawSleigh(ctx)
+                case "GIFT": drawGift(ctx, hue: sp.p)
+                case "ASTRO": drawAstronaut(ctx)
+                case "EARTH": drawEarth(ctx)
+                case "DOLPHIN": drawDolphin(ctx)
+                case "DANCER": drawDancer(ctx)
+                case "DANCERF": drawDancerF(ctx)
+                case "BALL": drawDiscoBall(ctx)
+                case "MOUSE": drawMouse(ctx, mood: Int(sp.p))
+                case "HAMMER": drawHammer(ctx, angle: sp.p)
+                case "DIZZY": drawDizzy(ctx)
+                default: break
+                }
+            }
+            ctx.restoreGState(); return
+        }
+        guard let img = spriteImage(sp.e), sp.x > -40, sp.x < W + 40 else { return }
+        ctx.saveGState(); ctx.setAlpha(sp.a)
+        ctx.translateBy(x: sp.x, y: sp.y); ctx.rotate(by: sp.rot); ctx.scaleBy(x: (sp.flip ? -1 : 1) * sp.size / 22, y: sp.size / 22)
+        ctx.draw(img, in: CGRect(x: -14, y: -14, width: 28, height: 28))
+        ctx.restoreGState()
+    }
+
+    /// Kucing punya 2 cameo: 0 = saga tikus bandel, 1 = kucing putih datang. Tema lain 1 cameo. Muncul acak & sangat jarang.
+    private func beginCameo() {
+        cameoT = 0.001; cameoX = 0; cameoAux = 0; cameoP = 0; loveEnd = false; sagaPhase = 0; sagaT = 0; catSquash = 1
+        cameoVar = theme == .kucing ? Int.random(in: 0..<2) : 0
+        if theme == .kucing {
+            if cameoVar == 0 { mouseX = min(W - 170, max(rnd(0.22, 0.4) * W, catX + 150)); sparkles(x: mouseX, y: 10, n: 12) }
+            else { loveM = rnd(0.42, 0.62) * W }
+        }
+    }
+
+    private func cameoDur() -> CGFloat {
+        switch theme {
+        case .kucing: return 120
+        case .akuarium: return 17
+        case .langitMalam: return 20
+        case .pelangi: return 16
+        case .kunangKunang: return 22
+        case .aurora: return 14
+        case .luarAngkasa: return 16
+        case .equalizer: return 18
+        case .sunset: return 15
+        }
+    }
+
+    // --- pose bersama ---
+
+    private func unicornPose(_ c: CGFloat) -> (x: CGFloat, y: CGFloat, s: CGFloat, flip: Bool, rot: CGFloat, front: Bool) {
+        let cx = W / 2, mid = H / 2, rx: CGFloat = 125, ry: CGFloat = 8, o0: CGFloat = 2.8, o1: CGFloat = 12.2
+        if c < o0 { let u = sstep(0, 1, c / o0); return (-50 + (cx - rx + 50) * u, mid + sin(c * 3) * 2, 1, false, 0.05, true) }
+        if c <= o1 {
+            let th = CGFloat.pi + 4 * CGFloat.pi * (c - o0) / (o1 - o0), z = sin(th)
+            let slope = (ry * cos(th)) / (-rx * (abs(z) < 0.05 ? 0.05 * (z < 0 ? -1 : 1) : z))
+            return (cx + rx * cos(th), mid + ry * z, 1 - 0.24 * z, z > 0, max(-0.45, min(0.45, atan(slope) * 0.8)), z < 0)
+        }
+        let u = sstep(0, 1, (c - o1) / 3.8)
+        return (cx - rx + (W + 80 - (cx - rx)) * u, mid + sin(c * 3) * 2, 1, false, 0.05, true)
+    }
+
+    private func drawUnicornTrail(_ ctx: CGContext, _ c: CGFloat, _ alpha: CGFloat) {
+        ctx.saveGState(); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        for b in 0..<6 {
+            let off = (CGFloat(b) - 2.5) * 1.15
+            ctx.setStrokeColor(hsb(CGFloat(b) / 6 * 0.82, 0.75, 1, 0.8 * alpha)); ctx.setLineWidth(1.3)
+            var started = false
+            for k in 0..<22 {
+                let tt = c - CGFloat(k) * 0.045; if tt < 0 { break }
+                let q = unicornPose(tt)
+                if abs(q.x - unicornPose(tt + 0.045).x) > 60 { started = false; continue }
+                let pnt = CGPoint(x: q.x - 12 * q.s * (q.flip ? -1 : 1), y: q.y + off + 2)
+                if !started { ctx.move(to: pnt); started = true } else { ctx.addLine(to: pnt) }
+            }
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func fairyBase(_ c: CGFloat) -> CGPoint {
+        let cx = W * 0.5 + 20, mid = H / 2
+        let wB = sstep(6, 8, c) * (1 - sstep(14, 16, c))
+        var x: CGFloat
+        if c < 7 { x = W + 40 + (cx - (W + 40)) * sstep(0, 7, c) }
+        else if c < 15 { x = cx }
+        else { x = cx - (cx + 100) * pow((c - 15) / 7, 1.25) }
+        x += cos(c * 3.3) * 15 * (1 - wB) + cos(c * 1.7) * 38 * wB
+        let y = mid + 1 + sin(c * 3.3) * 8 * (1 - wB) + sin(c * 1.7) * 7 * wB + sin(c * 0.9) * 2
+        return CGPoint(x: x, y: y)
+    }
+
+    private func santaPose(_ c: CGFloat) -> (gx: CGFloat, gy: CGFloat, k: CGFloat) {
+        let s = 0.28 + 0.6 * sin(.pi * min(c, 14) / 14), k = s / 0.88
+        return (-110 + (W + 220) * c / 14, H * 0.5 + (1 - k) * H * 0.12 + sin(c * 1.6) * 2 * k, k)
+    }
+
+    // --- daftar sprite per tema (urutan = urutan gambar, dari belakang ke depan) ---
+
+    private func cameoSprites(_ c: CGFloat) -> [Spr] {
+        let mid = H / 2, cx = W / 2
+        switch theme {
+        case .kucing:
+            if cameoVar == 1 {
+                if cameoP > 0, c - cameoP - 8 >= 1.2, c - cameoP - 8 < 6 { return [Spr(e: "💕", x: (catX + cameoX) / 2, y: 24 + sin(c * 4) * 2, size: 12)] }
+                return []
+            }
+            let ph = sagaPhase, st = sagaT
+            var out: [Spr] = []
+            var mood: CGFloat = ph == 0 || ph == 4 ? 0 : (ph == 1 ? (st < 0.55 ? 0 : 1) : (ph == 2 ? 2 : 3))
+            var sy: CGFloat = 1
+            if ph == 1 && st >= 0.55 { sy = 0.28 } else if ph == 2 { sy = min(1, 0.28 + st * 3.5) }
+            var mx = mouseX, my: CGFloat = 3.2, flip = false
+            if ph == 2 {   // meledek lalu melompati kucing
+                flip = st < 1.3
+                if st > 1.3 { let u = min(1, (st - 1.3) / 0.8); mx = (mouseX) + (catX - 24 - mouseX) * u; my = 3.2 + sin(u * .pi) * 14; flip = false; mood = 3 }
+            }
+            if ph == 3 { mx = catX - 24; mood = 3 }
+            if ph == 4 { mood = 0 }
+            if ph == 0 || ph == 4 { my += abs(sin(c * 22)) * 1.1 }
+            out.append(Spr(e: "MOUSE", x: mx, y: my, size: 26, flip: flip, sy: sy, p: mood))
+            if ph == 3 || ph == 4 {
+                var ang: CGFloat = 0.9 + sin(c * 14) * 0.15
+                if ph == 3 { ang = st < 0.55 ? -0.2 + (st / 0.55) * 1.1 : (st < 0.7 ? 0.9 - ((st - 0.55) / 0.15) * 2.4 : -1.5 + sin(st * 20) * 0.05) }
+                out.append(Spr(e: "HAMMER", x: mx + 4, y: my + 5, size: 26, p: ang))
+            }
+            if ph == 1 && st >= 0.55 { out.append(Spr(e: "DIZZY", x: mx, y: 11, size: 26)) }
+            if ph == 3 && st >= 0.55 && st < 2.2 { out.append(Spr(e: "DIZZY", x: catX, y: 17, size: 26)) }
+            if ph == 1 && st >= 0.55 && st < 1.4 { out.append(Spr(e: "BURST|POW!", x: mx - 4, y: 19, size: 28, p: 0.7 + 0.5 * sin(min(1, (st - 0.55) / 0.3) * .pi / 2))) }
+            if ph == 2 && st >= 0.5 && st < 1.6 { out.append(Spr(e: "BURST|NYAH!", x: mx + 6, y: 19, size: 28, p: 0.8)) }
+            if ph == 3 && st >= 0.55 && st < 1.4 { out.append(Spr(e: "BURST|BONK!", x: catX, y: 19, size: 28, p: 0.7 + 0.5 * sin(min(1, (st - 0.55) / 0.3) * .pi / 2))) }
+            return out
+
+        case .pelangi:
+            let u = unicornPose(c), sunA = sstep(0.5, 2.4, c) * (1 - sstep(14, 16, c))
+            var out: [Spr] = [Spr(e: "RRINGS", x: cx, y: mid, size: 30, a: sunA * 0.9), Spr(e: "TRAIL", x: 0, y: 0, a: min(1, c / 1.5) * (1 - sstep(14, 16, c)), p: c)]
+            let uni = Spr(e: "UNICORNF", x: u.x, y: u.y, size: 20 * u.s, flip: u.flip, rot: u.rot)
+            let sun = Spr(e: "SUN", x: cx, y: mid, size: 30 * (0.55 + 0.45 * sunA), a: sunA)
+            if u.front { out += [sun, uni] } else { out += [uni, sun] }
+            return out
+
+        case .akuarium:
+            let sx = W + 50 - (W + 100) * c / 17, sy = mid + sin(c * 1.5) * 4
+            let d0: [CGFloat] = [90, 200, 310]
+            var out: [Spr] = [], mouth: CGFloat = 0
+            for i in 0..<3 {
+                let fx = W + 50 - d0[i] - 38 * c, dn = sx - 24 - fx
+                if dn > 1 {
+                    let zig = mid + sin(c * 2.6 + CGFloat(i) * 2) * 8, fy = zig + (sy - zig) * sstep(60, 15, dn)
+                    out.append(Spr(e: "FISH\(i)", x: fx, y: fy, size: 28, flip: true, rot: cos(c * 2.6 + CGFloat(i) * 2) * 0.25, a: sstep(0, 0.9, c)))
+                }
+                let m: CGFloat = dn > 40 ? 0 : dn > 14 ? (40 - dn) / 26 : dn > -2 ? 1 : dn > -16 ? (dn + 16) / 14 : 0
+                mouth = max(mouth, m)
+            }
+            out.append(Spr(e: "SHARK", x: sx, y: sy, size: 30, flip: true, rot: sin(c * 1.5) * 0.05 + cos(c * 1.5) * 0.04, p: mouth))
+            return out
+
+        case .langitMalam:
+            let hoverX = W * 0.40, circleX = W * 0.60
+            var wx: CGFloat
+            if c < 6 { wx = -40 + (hoverX + 40) * (1 - pow(1 - c / 6, 3)) }
+            else if c < 11.5 { wx = hoverX + sin(c * 1.5) * 3 }
+            else { wx = hoverX + (W - hoverX + 90) * pow((c - 11.5) / 8, 1.7) }
+            let sp = sstep(6.4, 8.6, c)
+            var out: [Spr] = []
+            let prog = sstep(8.4, 9.6, c) * (1 - sstep(13, 14.5, c))
+            if prog > 0.01 { out.append(Spr(e: "CIRCLE", x: circleX, y: 5, size: 30, p: prog)) }
+            if c > 9.6 && c < 19 {
+                let rise = sstep(9.6, 11.6, c), tt = max(0, c - 11.5)
+                let px = circleX + pow(tt / 6.5, 1.3) * (W - circleX + 100), py = 6 + rise * (mid - 2) + (c > 11.5 ? sin(tt * 2.2) * 6 : 0)
+                out.append(Spr(e: "PHOENIX", x: px, y: py, size: 30 * rise, rot: sin(tt * 2.2) * 0.12))
+            }
+            out.append(Spr(e: "WITCH", x: wx, y: H * 0.52 + sin(c * 2.2) * 3, size: 26 * (1 + 0.16 * sin(sp * .pi)), rot: 0.08 + sp * 4 * .pi))
+            if c > 8.5 && c < 9.1 { out.append(Spr(e: "FLASH", x: 0, y: 0, a: 0.4 * (1 - (c - 8.5) / 0.6))) }
+            return out
+
+        case .kunangKunang:
+            let b = fairyBase(c), b1 = fairyBase(c + 0.03), b0 = fairyBase(c - 0.03)
+            let vx = b1.x - b0.x, vy = b1.y - b0.y
+            var out: [Spr] = []
+            let g = sstep(7.3, 10, c) * (1 - sstep(16, 18.5, c)), fx = W * 0.5 + 20
+            if g > 0.01 { out.append(Spr(e: "FLOWER", x: fx, y: 2, size: 30, p: g)) }
+            if c > 11.2 {
+                for k in 0..<7 {
+                    let tau = c - 11.2, kk = CGFloat(k), dirx: CGFloat = k % 2 == 0 ? 1 : -1
+                    let bx = fx + dirx * (10 + 16 * kk) * tau * 0.55 + sin(tau * 3 + kk) * 6
+                    let by = min(H - 4, 16 + (CGFloat(k % 3) * 3 + 4) * tau * 0.4 + sin(tau * 4 + kk * 1.3) * 4)
+                    out.append(Spr(e: "BFLY", x: bx, y: by, size: 54, a: (1 - sstep(17, 19.5, c)) * sstep(0, 0.6, tau), p: 0.05 + kk * 0.13))
+                }
+            }
+            out.append(Spr(e: "FAIRY", x: b.x, y: b.y, size: 27, flip: vx < 0, rot: max(-0.5, min(0.5, atan2(vy, abs(vx) + 4) * 0.7)) * (vx < 0 ? -1 : 1)))
+            return out
+
+        case .aurora:
+            let a = santaPose(c), ds = a.k
+            var out: [Spr] = []
+            // hadiah jatuh dari kereta
+            for k in 0..<3 {
+                let t0 = 6.2 + CGFloat(k) * 0.55, tau = c - t0
+                if tau > 0 {
+                    let q = santaPose(t0), gx0 = q.gx - 52 * q.k * 26 / 26, gy0 = q.gy
+                    let y = gy0 - 0.5 * 170 * tau * tau, land = sqrt(2 * max(0.1, gy0 - 4) / 170)
+                    out.append(Spr(e: "GIFT", x: gx0, y: max(4, y), size: 26 * q.k, a: tau < land ? 1 : 1 - sstep(land, land + 0.5, tau), p: 0.02 + CGFloat(k) * 0.3))
+                }
+            }
+            out.append(Spr(e: "DEERR", x: a.gx, y: a.gy, size: 26 * ds))
+            out.append(Spr(e: "DEER", x: a.gx - 22 * ds, y: a.gy + sin(c * 9) * 0.8 * ds, size: 26 * ds))
+            out.append(Spr(e: "SLEIGH", x: a.gx - 52 * ds, y: a.gy - 1 * ds, size: 28 * ds))
+            if c > 5.8 && c < 8.2 { out.append(Spr(e: "BURST|HO HO HO!", x: a.gx - 52 * ds - 46 * ds, y: mid + 2, size: 30, p: (0.75 + 0.25 * sin(c * 12)) * min(1, (c - 5.8) / 0.3) * (1 - sstep(7.8, 8.2, c)))) }
+            return out
+
+        case .luarAngkasa:
+            let hoverX = W * 0.45
+            var ax: CGFloat, rot: CGFloat
+            if c < 6 { ax = -40 + (hoverX + 40) * sstep(0, 6, c); rot = sin(c * 0.8) * 0.45 * (1 - sstep(4, 6, c)) }
+            else if c < 11 { ax = hoverX + sin(c * 1.2) * 2; rot = sin(c * 1.3) * 0.06 }
+            else { ax = hoverX + (W - hoverX + 90) * pow((c - 11) / 5, 1.6); rot = (c - 11) * 1.1 }
+            let ey = -34 + 24 * sstep(4, 7.5, c) - 24 * sstep(13, 16, c)
+            var out: [Spr] = [Spr(e: "EARTH", x: hoverX + 72, y: ey, size: 30)]
+            out.append(Spr(e: "ASTRO", x: ax, y: mid + (c < 6 ? sin(c * 0.9) * 4 : sin(c * 1.1) * 1.5), size: 24, rot: rot))
+            if c > 8.8 && c < 9.8 { out.append(Spr(e: "BURST|CLICK!", x: hoverX + 30, y: H - 9, size: 24, p: 0.9)) }
+            if c > 8.8 && c < 9.3 { out.append(Spr(e: "FLASH", x: 0, y: 0, a: 0.85 * (1 - (c - 8.8) / 0.5))) }
+            return out
+
+        case .equalizer:
+            let lift = sstep(0, 0.8, c) * (1 - sstep(16.6, 17.4, c))
+            let base = cx + sin(c * 1.5) * 30, pairX = cx - 9, join = sstep(6.5, 8, c) * (1 - sstep(15, 16, c))
+            let mx = base + (pairX - base) * join, my = mid - 28 * (1 - lift) - 1
+            var out: [Spr] = [Spr(e: "DISCO", x: 0, y: 0, p: c), Spr(e: "BALL", x: cx, y: H + 6 - 14 * lift, size: 30)]
+            out.append(Spr(e: "DANCER", x: mx, y: my, size: 22))
+            let wa = sstep(7.5, 8.2, c) * (1 - sstep(15.5, 16.5, c))
+            if wa > 0.01 {
+                let ang = 4 * CGFloat.pi * sstep(10.5, 12.5, c)
+                out.append(Spr(e: "DANCERF", x: mx + 17.8, y: my, size: 22, flip: true, a: wa, sx: cos(ang)))
+            }
+            for k in 0..<3 { out.append(Spr(e: "🎶", x: cx + (k == 0 ? -46 : k == 1 ? 50 : 82), y: (c * 14 + CGFloat(k) * 11).truncatingRemainder(dividingBy: H), size: 11, a: lift * 0.9)) }
+            return out
+
+        case .sunset:
+            let sizes: [CGFloat] = [11, 18, 9, 15, 12, 20], xs: [CGFloat] = [0.14, 0.34, 0.5, 0.66, 0.8, 0.92]
+            for k in 0..<6 {
+                let st = 0.6 + CGFloat(k) * 2.3, u = (c - st) / 1.7
+                if u >= 0 && u <= 1 {
+                    let size = sizes[k], amp = H - 6 - size * 0.25
+                    return [Spr(e: "DOLPHIN", x: xs[k] * W - 60 + 119 * u, y: 3 + sin(u * .pi) * amp, size: size, rot: atan2(cos(u * .pi) * amp * .pi, 119 * 0.9))]
+                }
+            }
+            return []
+        }
+    }
+
+    // --- logika waktu (partikel, kejadian, saga kucing) ---
+
+    private func stepCameo(_ dt: CGFloat) {
+        cameoT += dt
+        let c = cameoT, mid = H / 2, cx = W / 2
+        switch theme {
+        case .kucing: if cameoVar == 0 { stepSaga(dt, c) } else { stepWhiteCat(dt, c) }
+
+        case .pelangi:
+            let u = unicornPose(c)
+            if rnd(0, 1) < dt * 40 { sparkles(x: u.x - 16 * u.s * (u.flip ? -1 : 1), y: u.y + rnd(-6, 6), n: 1) }
+            if !bit(0) && c > 1.5 { setBit(0); sparkles(x: cx, y: mid, n: 26) }
+
+        case .langitMalam:
+            if let w = cameoSprite("WITCH", c) {
+                if rnd(0, 1) < dt * 34 { sparkles(x: w.x - 26 + rnd(-8, 4), y: w.y - 6 + rnd(-6, 6), n: 1) }
+                if c > 6.4 && c < 8.6 && rnd(0, 1) < dt * 60 { let a = rnd(0, 6.28); sparkles(x: w.x + cos(a) * 18, y: w.y + sin(a) * 12, n: 1) }
+            }
+            if c > 8.6 && !bit(0) { setBit(0); sparkles(x: W * 0.6, y: 6, n: 40) }
+            if let ph = cameoSprite("PHOENIX", c), c > 10 {
+                if !bit(1) { setBit(1); sparkles(x: ph.x, y: ph.y, n: 30) }
+                if rnd(0, 1) < dt * 50 { sparkles(x: ph.x - 22 + rnd(-8, 6), y: ph.y + rnd(-8, 8), n: 1) }
+            }
+
+        case .akuarium:
+            let sx = W + 50 - (W + 100) * c / 17, sy = mid + sin(c * 1.5) * 4
+            let d0: [CGFloat] = [90, 200, 310]
+            for i in 0..<3 where !bit(i) {
+                let fx = W + 50 - d0[i] - 38 * c, dn = sx - 24 - fx
+                if dn < 1 { setBit(i); for _ in 0..<9 { particles.append(P(x: fx + rnd(-4, 4), y: sy + rnd(-5, 5), vy: rnd(14, 30), size: rnd(0.8, 2), phase: rnd(0, 6.3), life: 10, kind: 0)) }; sparkles(x: fx, y: sy, n: 6) }
+            }
+            for i in fish.indices where abs(fish[i].x - sx) < 80 { fish[i].life = 1.2; fish[i].vx = (fish[i].x < sx ? -1 : 1) * abs(fish[i].vx) }
+            if rnd(0, 1) < dt * 4 { particles.append(P(x: sx - 20, y: sy, vy: rnd(10, 22), size: rnd(0.8, 1.8), phase: rnd(0, 6.3), life: 10, kind: 0)) }
+
+        case .kunangKunang:
+            let b = fairyBase(c)
+            attractX = b.x; attractTime = 1
+            if rnd(0, 1) < dt * 45 { sparkles(x: b.x + rnd(-14, 8), y: b.y + rnd(-8, 6), n: 1) }
+            if c > 7.4 && !bit(0) { setBit(0); sparkles(x: cx + 20, y: 4, n: 26) }
+            if c > 11.2 && !bit(1) { setBit(1); sparkles(x: cx + 20, y: 20, n: 40) }
+
+        case .aurora:
+            let a = santaPose(c)
+            if rnd(0, 1) < dt * 30 { sparkles(x: a.gx - 66 * a.k + rnd(-10, 4), y: a.gy + rnd(-6, 6), n: 1) }
+            if c > 6.5 && !bit(0) { setBit(0); sparkles(x: a.gx + 8 * a.k, y: a.gy + 3, n: 14) }
+            for k in 0..<3 where !bit(k + 1) {
+                let t0 = 6.2 + CGFloat(k) * 0.55, q = santaPose(t0), land = sqrt(2 * max(0.1, q.gy - 4) / 170)
+                if c - t0 > land { setBit(k + 1); sparkles(x: q.gx - 52 * q.k, y: 5, n: 20) }
+            }
+
+        case .luarAngkasa:
+            if let a = cameoSprite("ASTRO", c), rnd(0, 1) < dt * 18 { sparkles(x: a.x - 12, y: a.y - 3 + rnd(-3, 3), n: 1) }
+            if c > 8.8 && !bit(0) { setBit(0); sparkles(x: W * 0.45 + 10, y: mid + 4, n: 18) }
+            if c > 9.4 && !bit(1) { setBit(1); shootingStar(x: rnd(W * 0.3, W), y: H); shootingStar(x: rnd(W * 0.3, W), y: H) }
+            if c > 10.4 && !bit(2) { setBit(2); shootingStar(x: rnd(W * 0.3, W), y: H) }
+
+        case .equalizer:
+            if c > 7.5 && !bit(0) { setBit(0); sparkles(x: cx + 8, y: mid, n: 30) }
+            if c > 12.6 && !bit(1) { setBit(1); sparkles(x: cx + 4, y: mid + 6, n: 20) }
+
+        case .sunset:
+            let sizes: [CGFloat] = [11, 18, 9, 15, 12, 20], xs: [CGFloat] = [0.14, 0.34, 0.5, 0.66, 0.8, 0.92]
+            for k in 0..<6 {
+                let st = 0.6 + CGFloat(k) * 2.3, u = (c - st) / 1.7
+                _ = sizes
+                if u >= 0 && !bit(k * 2) { setBit(k * 2); sparkles(x: xs[k] * W - 60, y: 3, n: 6) }
+                if u >= 1 && !bit(k * 2 + 1) { setBit(k * 2 + 1); sparkles(x: xs[k] * W - 60 + 119, y: 3, n: 8) }
+            }
+        }
+        if c > cameoDur() || (theme == .kucing && loveEnd) {
+            cameoT = 0; cameoX = 0; cameoAux = 0; catSquash = 1
+            if theme == .kucing { chaseTime = 0; sagaPhase = 0 }
+            cameoNext = rnd(310, 900) + (Bool.random() ? rnd(0, 420) : 0)
+        }
+    }
+
+    private func stepWhiteCat(_ dt: CGFloat, _ c: CGFloat) {
+        if cameoP == 0 {
+            chaseTime = 0.4; catTarget = loveM
+            if abs(catX - loveM) < 8 || c > 12 { cameoP = c; cameoX = W + 25; catTarget = catX }
+        } else {
+            let lc = c - cameoP, meet = min(W - 40, catX + 46)
+            chaseTime = 0.4; catTarget = catX
+            if lc < 8 && cameoX > meet && !loveEnd { cameoX = max(meet, cameoX - 70 * dt); if cameoX <= meet { cameoP = c - 8; sparkles(x: cameoX, y: 12, n: 10) } }
+            let love = c - cameoP - 8
+            if love >= 0 && love < 5.5 { catDir = cameoX > catX ? 1 : -1; loveAcc += dt; if loveAcc > 0.25 { loveAcc = 0; hearts(x: (catX + cameoX) / 2, y: 20, n: 1) } }
+            if love >= 5.5 { cameoX += 55 * dt; if cameoX > W + 30 { loveEnd = true } }
+        }
+    }
+
+    /// Saga tikus bandel: dikejar → dipukul (POW!) → pusing → meledek → melompati kucing → balas memalu (BONK!) → kucing kabur dikejar.
+    private func stepSaga(_ dt: CGFloat, _ c: CGFloat) {
+        sagaT += dt
+        if sagaPhase >= 1 && (catY > 0 || catVY > 0) { catVY -= 380 * dt; catY += catVY * dt; if catY <= 0 { catY = 0; catVY = 0 } }
+        switch sagaPhase {
+        case 0:
+            mouseX += 95 * dt; chaseTime = 0.4; catTarget = min(W - 30, mouseX - 12)
+            if (mouseX - catX < 22 && mouseX > catX) || mouseX > W - 70 {
+                if mouseX > W - 70 { catX = mouseX - 20 }
+                sagaPhase = 1; sagaT = 0; cameoAux = 0; catSpeed = 0; catDir = 1; chaseTime = 0
+            }
+        case 1:
+            catSpeed = 0; catDir = 1
+            if sagaT > 0.25 && !bit(0) { setBit(0); catVY = 80 }
+            if sagaT > 0.55 && !bit(1) { setBit(1); sparkles(x: mouseX, y: 8, n: 18) }
+            if sagaT > 2.6 { sagaPhase = 2; sagaT = 0; cameoAux = 0 }
+        case 2:
+            catSpeed = 0
+            if sagaT > 0.55 && !bit(0) { setBit(0); sparkles(x: mouseX + 6, y: 14, n: 8) }
+            if sagaT > 2.2 { sagaPhase = 3; sagaT = 0; cameoAux = 0; mouseX = catX - 24; catDir = -1 }
+        case 3:
+            catSpeed = 0; catDir = -1
+            if sagaT > 0.7 && !bit(0) { setBit(0); catSquash = 0.3; sparkles(x: catX, y: 6, n: 20) }
+            if sagaT > 2.5 { sagaPhase = 4; sagaT = 0; cameoAux = 0; catDir = 1 }
+        default:
+            catSquash += (1 - catSquash) * min(1, dt * 8)
+            catDir = 1; catSpeed = 150; catX += 150 * dt; legPhase += catSpeed * dt * 0.45
+            mouseX = catX - max(8, 24 - sagaT * 9)
+            if sagaT > 0.3 && sagaT < 0.35 { sparkles(x: catX, y: 14, n: 4) }
+            if catX > W + 40 { loveEnd = true }
+        }
+    }
+
     private func drawCameo(_ ctx: CGContext) {
-        if theme == .equalizer { drawDisco(ctx, cameoT) }
+        spriteT = t
         for sp in cameoSprites(cameoT) { drawSprite(ctx, sp) }
         if theme == .kucing, cameoVar == 1, cameoX > 0 {
             let love = cameoP > 0 ? cameoT - cameoP - 8 : -1

@@ -48,9 +48,22 @@ func sStar(_ ctx: CGContext, _ c: CGPoint, _ r: CGFloat, _ col: CGColor) {
 
 // MARK: - Unicorn
 
-func drawUnicorn(_ ctx: CGContext) {
+func uniWing(_ ctx: CGContext, far: Bool) {
+    let fl = sin(spriteT * 9 + (far ? 0.4 : 0))
+    ctx.saveGState(); ctx.translateBy(x: 3, y: 5.5); ctx.rotate(by: 1.75 + fl * 0.6); if far { ctx.setAlpha(0.65) }
+    for k in 0..<7 {
+        let kk = CGFloat(k), a = -0.35 + kk * 0.2, len = 21 - abs(kk - 1.5) * 1.6
+        ctx.saveGState(); ctx.rotate(by: a)
+        let f = sPath { q in q.move(to: pt(0, 0)); q.addQuadCurve(to: pt(len, 0), control: pt(len * 0.5, 4.4)); q.addQuadCurve(to: pt(0, 0), control: pt(len * 0.5, -2.6)) }
+        sGrad(ctx, f, [rgb(1, 1, 1), rgb(0.93, 0.9, 1), rgb(0.78, 0.72, 0.96)], [0, 0.6, 1], pt(0, 0), pt(len, 0), outline: rgb(0.6, 0.55, 0.85, 0.6), lw: 0.35)
+        ctx.restoreGState()
+    }
+    ctx.restoreGState()
+}
+
+func drawUnicorn(_ ctx: CGContext, flying: Bool = false) {
     let t = spriteT, p = t * 13
-    ctx.saveGState(); ctx.translateBy(x: 0, y: sin(p * 2) * 1.0)
+    ctx.saveGState(); ctx.translateBy(x: 0, y: flying ? sin(t * 3) * 0.7 : sin(p * 2) * 1.0)
     sGlow(ctx, pt(0, 2), 30, rgb(1, 0.72, 0.96, 0.35))
     let white = rgb(0.99, 0.98, 1), shade = rgb(0.80, 0.77, 0.92), dark = rgb(0.68, 0.64, 0.84)
     // ekor pelangi
@@ -63,11 +76,12 @@ func drawUnicorn(_ ctx: CGContext) {
         ctx.strokePath()
     }
     func leg(_ hx: CGFloat, _ ph: CGFloat, _ col: CGColor, _ front: Bool) {
-        let a1 = sin(p + ph) * 0.75 + (front ? 0.2 : -0.15), a2 = sin(p + ph - 1.2) * 0.55 - 0.5
+        let a1 = flying ? 0.4 + sin(t * 5 + ph) * 0.15 : sin(p + ph) * 0.75 + (front ? 0.2 : -0.15), a2 = flying ? -0.9 + sin(t * 5 + ph) * 0.15 : sin(p + ph - 1.2) * 0.55 - 0.5
         let k = pt(hx + sin(a1) * 6.5, -2 - cos(a1) * 6.5), f = pt(k.x + sin(a1 + a2) * 6.5, k.y - cos(a1 + a2) * 6.5)
         sLimb(ctx, [pt(hx, -2), k, f], 2.4, col)
         sDot(ctx, f, 1.5, rgb(0.97, 0.82, 0.38))
     }
+    if flying { uniWing(ctx, far: true) }
     leg(-9, 2.6, dark, false); leg(9, 3.4, dark, true)
     // badan & leher
     let body = sPath { $0.addEllipse(in: CGRect(x: -13.5, y: -5.5, width: 27, height: 12)) }
@@ -78,6 +92,7 @@ func drawUnicorn(_ ctx: CGContext) {
     }
     sGrad(ctx, neck, [white, shade], [0, 1], pt(10, 14), pt(14, 0), outline: rgb(0.62, 0.58, 0.8, 0.45))
     leg(-7, 0, shade, false); leg(11, 0.8, shade, true)
+    if flying { uniWing(ctx, far: false) }
     // kepala
     let head = sPath { h in
         h.move(to: pt(14, 14)); h.addQuadCurve(to: pt(19.5, 18.2), control: pt(15, 18))
@@ -424,5 +439,252 @@ func drawDiscoBall(_ ctx: CGContext) {
         let kk = CGFloat(k), x = cos(t * 2 + kk * 1.1) * 6, y = sin(t * 3 + kk * 2.3) * 6
         sDot(ctx, pt(x, y), 1.1, hsb(t * 0.5 + kk * 0.17, 0.5, 1, 0.9))
     }
+    ctx.restoreGState()
+}
+
+// MARK: - Utilitas animasi
+
+func sstep(_ a: CGFloat, _ b: CGFloat, _ x: CGFloat) -> CGFloat { let u = max(0, min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u) }
+
+// MARK: - Tikus (kaki di y = 0, menghadap kanan). mood: 0 lari, 1 pusing, 2 meledek, 3 tertawa
+
+func drawMouse(_ ctx: CGContext, mood: Int) {
+    let t = spriteT, run = mood == 0 ? sin(t * 24) : 0
+    let fur = rgb(0.62, 0.62, 0.7), furD = rgb(0.45, 0.45, 0.55), pink = rgb(1, 0.65, 0.72)
+    // ekor
+    ctx.setStrokeColor(pink); ctx.setLineWidth(0.9); ctx.setLineCap(.round)
+    ctx.move(to: pt(-8, 4)); ctx.addCurve(to: pt(-19, 6 + sin(t * 9) * 2.4), control1: pt(-13, 0), control2: pt(-14, 8)); ctx.strokePath()
+    // kaki lari
+    let lg: CGFloat = 1.3 * run
+    sLimb(ctx, [pt(-4, 2.4), pt(-5 + lg, 0.2)], 1.5, furD); sLimb(ctx, [pt(3, 2.4), pt(4 - lg, 0.2)], 1.5, furD)
+    let body = sPath { $0.addEllipse(in: CGRect(x: -9, y: 1.6, width: 17, height: 8)) }
+    sGrad(ctx, body, [rgb(0.8, 0.8, 0.86), fur, furD], [0, 0.5, 1], pt(0, 9.6), pt(0, 1.6), outline: rgb(0.3, 0.3, 0.4, 0.6))
+    sFill(ctx, rgb(0.95, 0.88, 0.9), sPath { $0.addEllipse(in: CGRect(x: -3, y: 2, width: 9, height: 3.6)) })
+    // kepala, telinga besar
+    sDot(ctx, pt(6.4, 5.6), 0.01, fur)
+    let head = sPath { h in h.move(to: pt(5, 8.6)); h.addQuadCurve(to: pt(14.4, 5.2), control: pt(11, 9.8)); h.addQuadCurve(to: pt(5.6, 2.4), control: pt(11, 2.2)); h.closeSubpath() }
+    sGrad(ctx, head, [rgb(0.8, 0.8, 0.86), fur], [0, 1], pt(8, 9), pt(8, 2.4), outline: rgb(0.3, 0.3, 0.4, 0.6))
+    sDot(ctx, pt(5.6, 10.2), 3.0, furD); sDot(ctx, pt(5.6, 10.2), 2.0, pink)
+    sDot(ctx, pt(9.4, 10), 2.4, furD); sDot(ctx, pt(9.4, 10), 1.5, pink)
+    sDot(ctx, pt(14.2, 5.2), 0.9, rgb(1, 0.4, 0.55))
+    // mata
+    if mood == 1 {
+        ctx.setStrokeColor(rgb(0.1, 0.05, 0.1)); ctx.setLineWidth(0.5)
+        ctx.move(to: pt(9.4, 6.2)); ctx.addLine(to: pt(11, 7.8)); ctx.move(to: pt(9.4, 7.8)); ctx.addLine(to: pt(11, 6.2)); ctx.strokePath()
+    } else if mood == 2 || mood == 3 {
+        ctx.setStrokeColor(rgb(0.1, 0.05, 0.1)); ctx.setLineWidth(0.55); ctx.move(to: pt(9.2, 6.6)); ctx.addQuadCurve(to: pt(11.2, 6.6), control: pt(10.2, 8.4)); ctx.strokePath()
+    } else { sDot(ctx, pt(10.2, 6.9), 0.9, rgb(0.05, 0.03, 0.08)); sDot(ctx, pt(10.5, 7.2), 0.3, rgb(1, 1, 1)) }
+    // kumis
+    ctx.setStrokeColor(rgb(0.2, 0.2, 0.3, 0.7)); ctx.setLineWidth(0.3)
+    ctx.move(to: pt(12, 4.4)); ctx.addLine(to: pt(17, 5.4)); ctx.move(to: pt(12, 4)); ctx.addLine(to: pt(17, 3.4)); ctx.strokePath()
+    if mood == 2 { sFill(ctx, rgb(1, 0.35, 0.5), sPath { $0.addRoundedRect(in: CGRect(x: 11.6, y: 1.6, width: 2.4, height: 3.2), cornerWidth: 1.1, cornerHeight: 1.1) }) }   // lidah menjulur
+    if mood == 3 { sFill(ctx, rgb(0.4, 0.05, 0.1), sPath { $0.addEllipse(in: CGRect(x: 10.6, y: 2.2, width: 3.4, height: 2.4)) }); sFill(ctx, rgb(1, 1, 1), sPath { $0.addRect(CGRect(x: 11.2, y: 4.2, width: 2, height: 0.7)) }) }
+}
+
+// MARK: - Palu mainan (pegangan di y = 0, kepala di atas)
+
+func drawHammer(_ ctx: CGContext, angle: CGFloat) {
+    ctx.saveGState(); ctx.rotate(by: angle)
+    sLimb(ctx, [pt(0, -2), pt(0, 13)], 1.6, rgb(0.6, 0.4, 0.2))
+    let head = sPath { $0.addRoundedRect(in: CGRect(x: -5.5, y: 12, width: 11, height: 7), cornerWidth: 1.8, cornerHeight: 1.8) }
+    sGrad(ctx, head, [rgb(1, 0.5, 0.5), rgb(0.85, 0.15, 0.2), rgb(0.55, 0.05, 0.1)], [0, 0.5, 1], pt(0, 19), pt(0, 12), outline: rgb(0.3, 0.02, 0.05), lw: 0.5)
+    sFill(ctx, rgb(1, 0.85, 0.3), sPath { $0.addRect(CGRect(x: -5.5, y: 14.2, width: 11, height: 1)) })
+    ctx.restoreGState()
+}
+
+// MARK: - Bintang pusing & ledakan teks
+
+func drawDizzy(_ ctx: CGContext) {
+    for k in 0..<3 {
+        let a = spriteT * 6 + CGFloat(k) * 2.094
+        sStar(ctx, pt(cos(a) * 7, sin(a) * 2.2 + 2), 2.1, rgb(1, 0.9, 0.25))
+    }
+}
+
+func drawBurst(_ ctx: CGContext, _ text: String, _ s: CGFloat, _ col: CGColor) {
+    ctx.saveGState(); ctx.scaleBy(x: s, y: s)
+    ctx.beginPath()
+    for k in 0..<16 { let a = CGFloat(k) * .pi / 8, r: CGFloat = k % 2 == 0 ? 14 : 8.5; let q = pt(cos(a) * r * 1.5, sin(a) * r)
+        if k == 0 { ctx.move(to: q) } else { ctx.addLine(to: q) } }
+    ctx.closePath(); ctx.setFillColor(col); ctx.setStrokeColor(rgb(0.7, 0.05, 0.05)); ctx.setLineWidth(0.9); ctx.drawPath(using: .fillStroke)
+    let font = NSFont.systemFont(ofSize: 8.5, weight: .black)
+    let str = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor(red: 0.75, green: 0.05, blue: 0.05, alpha: 1)])
+    let z = str.size(); str.draw(at: NSPoint(x: -z.width / 2, y: -z.height / 2))
+    ctx.restoreGState()
+}
+
+// MARK: - Ikan kecil (menghadap kanan)
+
+func drawSmallFish(_ ctx: CGContext, hue: CGFloat) {
+    let t = spriteT, sw = sin(t * 14 + hue * 9) * 2
+    sFill(ctx, hsb(hue, 0.8, 0.9), sPath { f in f.move(to: pt(-5, 0)); f.addLine(to: pt(-11, 4 + sw * 0.4)); f.addLine(to: pt(-10, 0)); f.addLine(to: pt(-11, -4 - sw * 0.4)); f.closeSubpath() })
+    let body = sPath { $0.addEllipse(in: CGRect(x: -7, y: -4, width: 14, height: 8)) }
+    sGrad(ctx, body, [hsb(hue, 0.5, 1), hsb(hue, 0.9, 0.95), hsb(hue + 0.03, 0.9, 0.7)], [0, 0.5, 1], pt(0, 4), pt(0, -4), outline: hsb(hue, 0.9, 0.5, 0.7))
+    sFill(ctx, rgb(1, 1, 1, 0.55), sPath { $0.addRect(CGRect(x: -1.5, y: -3.6, width: 1.3, height: 7.2)) })
+    sDot(ctx, pt(4, 1), 1.1, rgb(1, 1, 1)); sDot(ctx, pt(4.3, 1), 0.55, rgb(0, 0, 0))
+}
+
+// MARK: - Burung phoenix
+
+func drawPhoenix(_ ctx: CGContext) {
+    let t = spriteT, fl = sin(t * 9)
+    sGlow(ctx, pt(0, 0), 42, rgb(1, 0.55, 0.1, 0.5 + 0.1 * sin(t * 7)))
+    for k in 0..<3 {   // ekor api
+        let kk = CGFloat(k), w = sin(t * 7 + kk * 1.2) * 3.5
+        let tail = sPath { p in p.move(to: pt(-6, kk * 1.2 - 1)); p.addCurve(to: pt(-36 - kk * 4, -6 + kk * 5 + w), control1: pt(-16, 6 + w), control2: pt(-24, -8 - w)); p.addCurve(to: pt(-6, kk * 1.2 + 1.4), control1: pt(-24, -2 + w), control2: pt(-16, 1)); p.closeSubpath() }
+        sGrad(ctx, tail, [rgb(1, 0.9, 0.3, 0.9), rgb(1, 0.4, 0.1, 0.8), rgb(0.9, 0.1, 0.1, 0)], [0, 0.5, 1], pt(-6, 0), pt(-36, 0))
+    }
+    func wing(_ far: Bool) {
+        ctx.saveGState(); ctx.translateBy(x: 1, y: 2); ctx.rotate(by: 1.5 + fl * 0.7 + (far ? 0.25 : 0)); if far { ctx.setAlpha(0.7) }
+        for k in 0..<7 {
+            let kk = CGFloat(k), a = -0.3 + kk * 0.2, len = 24 - abs(kk - 2) * 2.2
+            ctx.saveGState(); ctx.rotate(by: a)
+            let f = sPath { p in p.move(to: pt(0, 0)); p.addQuadCurve(to: pt(len, 0), control: pt(len * 0.5, 4.2)); p.addQuadCurve(to: pt(0, 0), control: pt(len * 0.5, -2.8)) }
+            sGrad(ctx, f, [rgb(1, 0.25, 0.1), rgb(1, 0.6, 0.15), rgb(1, 0.95, 0.4)], [0, 0.6, 1], pt(0, 0), pt(len, 0), outline: rgb(0.7, 0.1, 0.05, 0.5), lw: 0.3)
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+    wing(true)
+    let body = sPath { p in p.move(to: pt(-7, 0)); p.addQuadCurve(to: pt(9, 4), control: pt(0, 8)); p.addQuadCurve(to: pt(-7, 0), control: pt(2, -5)); p.closeSubpath() }
+    sGrad(ctx, body, [rgb(1, 0.95, 0.5), rgb(1, 0.5, 0.1), rgb(0.85, 0.1, 0.1)], [0, 0.5, 1], pt(0, 7), pt(0, -4), outline: rgb(0.6, 0.05, 0.05, 0.6))
+    sDot(ctx, pt(11, 5.6), 3.2, rgb(1, 0.6, 0.15))
+    sFill(ctx, rgb(1, 0.85, 0.2), sPath { b in b.move(to: pt(13.6, 6.6)); b.addLine(to: pt(19, 5.2)); b.addLine(to: pt(13.8, 4.2)); b.closeSubpath() })
+    sDot(ctx, pt(11.6, 6.4), 0.8, rgb(0.1, 0.02, 0.02)); sDot(ctx, pt(11.9, 6.7), 0.3, rgb(1, 1, 1))
+    for k in 0..<3 { let kk = CGFloat(k), w = sin(t * 12 + kk) * 1.2   // jambul api
+        sFill(ctx, rgb(1, 0.4 + kk * 0.2, 0.1), sPath { p in p.move(to: pt(9.6 - kk, 8)); p.addQuadCurve(to: pt(5 - kk * 2.4, 13 + w), control: pt(7, 11)); p.addQuadCurve(to: pt(11.4 - kk, 8.4), control: pt(9, 11)); p.closeSubpath() }) }
+    wing(false)
+}
+
+// MARK: - Matahari, bumi, lingkaran sihir
+
+func drawSun(_ ctx: CGContext, _ r: CGFloat) {
+    let t = spriteT
+    sGlow(ctx, pt(0, 0), r * 5, rgb(1, 0.8, 0.3, 0.55 + 0.1 * sin(t * 3)))
+    ctx.saveGState(); ctx.rotate(by: t * 0.6)
+    for k in 0..<12 {
+        let a = CGFloat(k) * .pi / 6, l = k % 2 == 0 ? r * 1.9 : r * 1.5
+        ctx.setStrokeColor(rgb(1, 0.85, 0.3, 0.9)); ctx.setLineWidth(1.2); ctx.setLineCap(.round)
+        ctx.move(to: pt(cos(a) * r * 1.2, sin(a) * r * 1.2)); ctx.addLine(to: pt(cos(a) * l, sin(a) * l)); ctx.strokePath()
+    }
+    ctx.restoreGState()
+    let disc = sPath { $0.addEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)) }
+    sGrad(ctx, disc, [rgb(1, 1, 0.8), rgb(1, 0.85, 0.25), rgb(1, 0.55, 0.1)], [0, 0.5, 1], pt(0, r), pt(0, -r))
+}
+
+func drawRainbowRings(_ ctx: CGContext) {
+    let t = spriteT
+    for k in 0..<3 {
+        let u = (t * 0.45 + CGFloat(k) / 3).truncatingRemainder(dividingBy: 1), rx = 18 + u * 150, ry = 3 + u * 11
+        ctx.setLineWidth(1.4)
+        for b in 0..<5 {
+            ctx.setStrokeColor(hsb(CGFloat(b) / 5 * 0.8, 0.8, 1, 0.55 * (1 - u)))
+            ctx.strokeEllipse(in: CGRect(x: -rx - CGFloat(b), y: -ry - CGFloat(b) * 0.35, width: 2 * (rx + CGFloat(b)), height: 2 * (ry + CGFloat(b) * 0.35)))
+        }
+    }
+}
+
+func drawEarth(_ ctx: CGContext) {
+    let r: CGFloat = 30
+    sGlow(ctx, pt(0, 0), r * 1.45, rgb(0.4, 0.7, 1, 0.55))
+    let globe = sPath { $0.addEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)) }
+    sGrad(ctx, globe, [rgb(0.45, 0.75, 1), rgb(0.1, 0.35, 0.8), rgb(0.02, 0.1, 0.35)], [0, 0.5, 1], pt(-r * 0.6, r * 0.7), pt(r * 0.7, -r * 0.7), outline: rgb(0.6, 0.85, 1, 0.8), lw: 0.8)
+    ctx.saveGState(); ctx.addPath(globe); ctx.clip()
+    let rot = spriteT * 2.5
+    ctx.setFillColor(rgb(0.25, 0.65, 0.3))
+    for k in 0..<4 {
+        let kk = CGFloat(k), cx = (kk * 22 + rot).truncatingRemainder(dividingBy: 90) - 38, cy = 6 + sin(kk * 2.1) * 14
+        ctx.fillEllipse(in: CGRect(x: cx - 10, y: cy - 5, width: 20, height: 10)); ctx.fillEllipse(in: CGRect(x: cx - 4, y: cy - 1, width: 14, height: 11))
+    }
+    ctx.setFillColor(rgb(1, 1, 1, 0.55))
+    for k in 0..<5 { let kk = CGFloat(k), cx = (kk * 19 - rot * 1.3).truncatingRemainder(dividingBy: 90) - 38; ctx.fillEllipse(in: CGRect(x: cx - 8, y: 14 + sin(kk * 1.7) * 10, width: 16, height: 4)) }
+    ctx.restoreGState()
+}
+
+func drawMagicCircle(_ ctx: CGContext, _ prog: CGFloat) {
+    let t = spriteT, r = 34 * prog
+    ctx.saveGState(); ctx.scaleBy(x: 1, y: 0.28)
+    sGlow(ctx, pt(0, 0), r * 1.4, rgb(0.7, 0.3, 1, 0.5 * prog))
+    ctx.setLineWidth(1.6)
+    ctx.setStrokeColor(hsb(0.78 + 0.05 * sin(t * 4), 0.6, 1, 0.9 * prog)); ctx.strokeEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r))
+    ctx.setLineWidth(1); ctx.setStrokeColor(rgb(1, 0.85, 0.4, 0.9 * prog)); ctx.strokeEllipse(in: CGRect(x: -r * 0.78, y: -r * 0.78, width: r * 1.56, height: r * 1.56))
+    ctx.rotate(by: t * 1.2)
+    for k in 0..<8 { let a = CGFloat(k) * .pi / 4; sStar(ctx, pt(cos(a) * r * 0.89, sin(a) * r * 0.89), 3.2 * prog, rgb(1, 0.9, 0.5, 0.95 * prog)) }
+    ctx.setStrokeColor(rgb(0.9, 0.7, 1, 0.8 * prog)); ctx.setLineWidth(0.9)
+    for k in 0..<3 { let a = CGFloat(k) * 2.094; ctx.move(to: pt(cos(a) * r * 0.78, sin(a) * r * 0.78)); ctx.addLine(to: pt(cos(a + 2.094) * r * 0.78, sin(a + 2.094) * r * 0.78)); ctx.addLine(to: pt(cos(a + 4.188) * r * 0.78, sin(a + 4.188) * r * 0.78)) }
+    ctx.strokePath()
+    ctx.restoreGState()
+}
+
+// MARK: - Bunga ajaib, kupu-kupu, hadiah
+
+func drawFlower(_ ctx: CGContext, _ g: CGFloat) {
+    let t = spriteT, h = 14 * g
+    sGlow(ctx, pt(0, h), 22 * g, rgb(1, 0.6, 0.85, 0.5))
+    ctx.setStrokeColor(rgb(0.25, 0.7, 0.35)); ctx.setLineWidth(1.4); ctx.setLineCap(.round)
+    ctx.move(to: pt(0, 0)); ctx.addQuadCurve(to: pt(1, h), control: pt(-3 * g, h * 0.5)); ctx.strokePath()
+    sFill(ctx, rgb(0.3, 0.78, 0.4), sPath { l in l.move(to: pt(-0.6, h * 0.35)); l.addQuadCurve(to: pt(-7 * g, h * 0.55), control: pt(-4 * g, h * 0.28)); l.addQuadCurve(to: pt(-0.6, h * 0.4), control: pt(-3 * g, h * 0.52)); l.closeSubpath() })
+    ctx.saveGState(); ctx.translateBy(x: 1, y: h); ctx.rotate(by: sin(t * 2) * 0.1)
+    for k in 0..<8 {
+        let a = CGFloat(k) * .pi / 4
+        ctx.saveGState(); ctx.rotate(by: a)
+        sFill(ctx, hsb(0.92 - CGFloat(k % 2) * 0.04, 0.5, 1), sPath { $0.addEllipse(in: CGRect(x: 1, y: -2.2 * g, width: 7 * g, height: 4.4 * g)) })
+        ctx.restoreGState()
+    }
+    sDot(ctx, pt(0, 0), 2.4 * g, rgb(1, 0.85, 0.3))
+    ctx.restoreGState()
+}
+
+func drawSmallButterfly(_ ctx: CGContext, hue: CGFloat) {
+    let fl = 0.3 + 0.7 * abs(sin(spriteT * 14 + hue * 8))
+    sFill(ctx, hsb(hue, 0.6, 1), sPath { $0.addEllipse(in: CGRect(x: -5 * fl, y: 0, width: 5 * fl, height: 5)) }); sFill(ctx, hsb(hue, 0.6, 1), sPath { $0.addEllipse(in: CGRect(x: 0, y: 0, width: 5 * fl, height: 5)) })
+    sFill(ctx, hsb(hue + 0.12, 0.7, 1), sPath { $0.addEllipse(in: CGRect(x: -3.6 * fl, y: -3.2, width: 3.6 * fl, height: 3.4)) }); sFill(ctx, hsb(hue + 0.12, 0.7, 1), sPath { $0.addEllipse(in: CGRect(x: 0, y: -3.2, width: 3.6 * fl, height: 3.4)) })
+    sFill(ctx, rgb(0.2, 0.1, 0.25), sPath { $0.addRect(CGRect(x: -0.4, y: -3.4, width: 0.8, height: 7.4)) })
+}
+
+func drawGift(_ ctx: CGContext, hue: CGFloat) {
+    sFill(ctx, hsb(hue, 0.8, 0.95), sPath { $0.addRect(CGRect(x: -4, y: -3.4, width: 8, height: 6.8)) })
+    sFill(ctx, rgb(1, 0.9, 0.35), sPath { $0.addRect(CGRect(x: -0.7, y: -3.4, width: 1.4, height: 6.8)) }); sFill(ctx, rgb(1, 0.9, 0.35), sPath { $0.addRect(CGRect(x: -4, y: -0.7, width: 8, height: 1.4)) })
+    sDot(ctx, pt(-1.2, 4), 1.3, rgb(1, 0.9, 0.35)); sDot(ctx, pt(1.2, 4), 1.3, rgb(1, 0.9, 0.35))
+}
+
+// MARK: - Penari wanita
+
+func drawDancerF(_ ctx: CGContext) {
+    let t = spriteT, s = sin(t * 9 + 0.5), bob = abs(s) * 1.1, hue = t * 0.6 + 0.5
+    sGlow(ctx, pt(0, 4), 28, hsb(hue, 0.8, 1, 0.4))
+    ctx.saveGState(); ctx.translateBy(x: 0, y: bob); ctx.rotate(by: s * 0.05)
+    let skin = rgb(0.95, 0.76, 0.64), dress = rgb(0.9, 0.1, 0.4)
+    // rambut panjang bergelombang di belakang
+    for k in 0..<4 {
+        let kk = CGFloat(k), w = sin(t * 7 + kk * 1.1) * 2.4
+        ctx.setStrokeColor(rgb(0.55 - kk * 0.03, 0.28, 0.1)); ctx.setLineWidth(2.3); ctx.setLineCap(.round)
+        ctx.move(to: pt(-0.6, 17 - kk * 0.8)); ctx.addCurve(to: pt(-6 - kk, 3 - kk * 1.5 + w * 0.5), control1: pt(-5, 17 + w * 0.3), control2: pt(-8 - w, 10)); ctx.strokePath()
+    }
+    // kaki ramping, lutut menekuk
+    let bend = sin(t * 9) * 0.5
+    sLimb(ctx, [pt(-1.2, 1), pt(-2 + bend, -7), pt(-1.4, -14)], 1.9, skin)
+    sLimb(ctx, [pt(1.6, 1), pt(4 - bend, -6.4), pt(6 + bend * 2, -12.4)], 1.9, skin)
+    sFill(ctx, rgb(0.9, 0.1, 0.3), sPath { f in f.move(to: pt(-3.2, -14.6)); f.addLine(to: pt(0.4, -14.6)); f.addLine(to: pt(-0.4, -16.8)); f.addLine(to: pt(-3.6, -16)); f.closeSubpath() })
+    sFill(ctx, rgb(0.9, 0.1, 0.3), sPath { f in f.move(to: pt(4.4, -12.6 + bend)); f.addLine(to: pt(8, -12.6 + bend)); f.addLine(to: pt(7.4, -14.8 + bend)); f.addLine(to: pt(4, -14.2 + bend)); f.closeSubpath() })
+    // gaun berkilau mengayun
+    let sw = sin(t * 9 + 1.2) * 2.6
+    let gown = sPath { g in
+        g.move(to: pt(-3.4, 11)); g.addQuadCurve(to: pt(-2.6, 3), control: pt(-4, 7)); g.addQuadCurve(to: pt(-8 + sw, -6), control: pt(-5, -1))
+        g.addQuadCurve(to: pt(9 + sw, -6.4), control: pt(0.6, -9)); g.addQuadCurve(to: pt(2.8, 3), control: pt(5.4, -1)); g.addQuadCurve(to: pt(3.4, 11), control: pt(4, 7)); g.closeSubpath()
+    }
+    sGrad(ctx, gown, [rgb(1, 0.5, 0.7), dress, rgb(0.55, 0.03, 0.25)], [0, 0.5, 1], pt(0, 11), pt(0, -7), outline: rgb(0.4, 0.02, 0.18, 0.7))
+    for k in 0..<7 { let kk = CGFloat(k), tw = abs(sin(t * 8 + kk * 1.9)); sStar(ctx, pt(-4 + kk * 1.6 + sw * 0.3, 7 - CGFloat(k % 4) * 3.2 - 1), 0.5 + tw * 0.8, rgb(1, 1, 0.9, 0.5 + tw * 0.5)) }
+    // lengan: satu terangkat (bergandengan), satu di pinggul
+    sLimb(ctx, [pt(-2.4, 10), pt(-7, 6), pt(-3.6, 2.6)], 1.7, skin)
+    sLimb(ctx, [pt(2.6, 10.6), pt(8.4, 15.4), pt(12, 21.4)], 1.7, skin)
+    sDot(ctx, pt(12.2, 21.8), 1.2, skin)
+    // kepala
+    sDot(ctx, pt(0, 15.4), 3.2, skin)
+    let hair = sPath { h in h.move(to: pt(-3.6, 15)); h.addQuadCurve(to: pt(0.4, 19.6), control: pt(-3.6, 19.6)); h.addQuadCurve(to: pt(3.5, 16.4), control: pt(3.2, 19)); h.addQuadCurve(to: pt(0, 17), control: pt(2.4, 16)); h.addQuadCurve(to: pt(-3.6, 15), control: pt(-2.4, 16.4)); h.closeSubpath() }
+    sFill(ctx, rgb(0.5, 0.25, 0.08), hair)
+    sDot(ctx, pt(1.8, 15.6), 0.5, rgb(0.15, 0.05, 0.1)); sDot(ctx, pt(2.3, 13.9), 0.8, rgb(1, 0.5, 0.6, 0.5))
+    ctx.setStrokeColor(rgb(0.85, 0.15, 0.3)); ctx.setLineWidth(0.5); ctx.move(to: pt(1, 13.2)); ctx.addQuadCurve(to: pt(2.8, 13.5), control: pt(1.9, 12.4)); ctx.strokePath()
+    sDot(ctx, pt(-1.8, 14.2), 0.6, rgb(1, 0.9, 0.4))   // anting
     ctx.restoreGState()
 }
