@@ -96,6 +96,26 @@ final class AudioCapture {
         return (bandsBuf, CACurrentMediaTime() - lastLoud < 0.6)
     }
 
+    /// Tap CoreAudio menangkap suara SEBELUM volume sistem diterapkan, jadi bar tetap tinggi walau volume kecil.
+    /// Kompensasi: kalikan sinyal dengan volume keluaran saat ini (kuadrat ≈ kurva volume macOS); bisu = 0.
+    private var gain: Float = 1
+    private var gainAt: Double = 0
+    private func currentGain() -> Float {
+        let now = CACurrentMediaTime()
+        if now - gainAt < 0.1 { return gain }
+        gainAt = now
+        var dev = AudioObjectID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else { return gain }
+        var muted: UInt32 = 0, msize = UInt32(4)
+        var maddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectGetPropertyData(dev, &maddr, 0, nil, &msize, &muted) == noErr, muted != 0 { gain = 0; return 0 }
+        var vol: Float32 = 1, vsize = UInt32(4)
+        var vaddr = AudioObjectPropertyAddress(mSelector: 0x766D7663 /* 'vmvc' VirtualMainVolume */, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectGetPropertyData(dev, &vaddr, 0, nil, &vsize, &vol) == noErr { gain = max(0, min(1, vol)) * max(0, min(1, vol)) }
+        return gain
+    }
+
     private func defaultOutputUID() -> String? {
         var dev = AudioObjectID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioObjectID>.size)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -175,6 +195,8 @@ final class AudioCapture {
             let frames = Int(b.mDataByteSize) / 4 / ch
             mono = (0..<frames).map { i in var v: Float = 0; for c in 0..<ch { v += p[i * ch + c] }; return v / Float(ch) }
         }
+        let g = currentGain()
+        if g < 0.999 { for i in mono.indices { mono[i] *= g } }
         var sum: Float = 0
         for v in mono { sum += v * v }
         let rms = (sum / Float(max(1, mono.count))).squareRoot()
@@ -394,6 +416,8 @@ final class DecorView: NSView {
     private var prefWidth: NSLayoutConstraint?
     private var paused = false { didSet { if paused != oldValue { syncAudio() } } }
     private var audioChecked = false
+    private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
+    private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
     // Menu 🚀: tap untuk memanjangkan menu berisi ✕ dan pintasan semua tema.
     var onHide: (() -> Void)?
     var onPick: ((Theme) -> Void)?
@@ -529,6 +553,7 @@ final class DecorView: NSView {
         if abs(W - builtW) > 1 { build() }
         t += dt
         step(dt)
+        if eggT > 0 { eggT += dt; if eggT > 4.3 { eggT = 0 } }
         needsDisplay = true
         displayIfNeeded()                   // gambar langsung di frame ini, bukan menunggu siklus berikutnya
     }
@@ -641,6 +666,7 @@ final class DecorView: NSView {
     override func touchesCancelled(with event: NSEvent) { holdIdx = -1 }
 
     private func handle(_ event: NSEvent, began: Bool) {
+        if eggT > 0 { return }
         if mode == .control {
             guard began, !launching else { return }
             for touch in event.touches(matching: .began, in: self) {
@@ -656,6 +682,7 @@ final class DecorView: NSView {
                 if began { tapMenu(i) }
                 continue
             }
+            if began { registerTap() }
             let x = p.x, y = min(max(p.y, 4), H - 4)
             switch theme {
             case .akuarium:
@@ -712,6 +739,7 @@ final class DecorView: NSView {
         if mode == .animation { drawMenu(ctx) }
         drawLaunch(ctx)
         if mode == .animation { drawCloseButton(ctx) }
+        if eggT > 0 { drawEgg(ctx) }
     }
 
     private func renderScene(_ ctx: CGContext) {
@@ -1555,42 +1583,28 @@ final class DecorView: NSView {
     }
 
     private func drawControls(_ ctx: CGContext) {
-        vgrad(ctx, top: rgb(0.11, 0.09, 0.2), bottom: rgb(0.02, 0.02, 0.05))
-        // kilau cahaya yang menyapu pelan dari kiri ke kanan
-        let sx = (t * 160).truncatingRemainder(dividingBy: W + 300) - 150
-        let sheen = cachedGradient([rgb(1, 1, 1, 0), rgb(1, 1, 1, 0.07), rgb(1, 1, 1, 0)], [0, 0.5, 1])
-        ctx.drawLinearGradient(sheen, start: CGPoint(x: sx - 90, y: 0), end: CGPoint(x: sx + 90, y: H * 0.35), options: [])
+        // tampilan kalem & formal: latar gelap polos, tombol abu-abu netral
+        ctx.setFillColor(rgb(0.04, 0.04, 0.05)); ctx.fill(bounds)
         let rects = ctlRects()
         for c in Ctl.allCases { drawTile(ctx, c, rects[c.rawValue]) }
     }
 
     private func drawTile(_ ctx: CGContext, _ c: Ctl, _ rect: CGRect) {
-        let (r, g, b) = accent(c), flash = ctlFlash[c.rawValue]
-        let rr = rect.insetBy(dx: flash * 1.4, dy: flash * 1.4)
-        let path = CGPath(roundedRect: rr, cornerWidth: 7, cornerHeight: 7, transform: nil)
+        let flash = ctlFlash[c.rawValue]
+        let rr = rect.insetBy(dx: flash * 1.2, dy: flash * 1.2)
+        let path = CGPath(roundedRect: rr, cornerWidth: 6, cornerHeight: 6, transform: nil)
         ctx.saveGState(); ctx.addPath(path); ctx.clip()
-        let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-                              colors: [rgb(r, g, b, 0.10 + 0.3 * flash), rgb(r, g, b, 0.40 + 0.3 * flash)] as CFArray, locations: [0, 1])!
+        let lift = 0.05 * flash
+        let grad = cachedGradient([rgb(0.20 + lift, 0.20 + lift, 0.22 + lift), rgb(0.30 + lift, 0.30 + lift, 0.32 + lift)], [0, 1])
         ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: rr.minY), end: CGPoint(x: 0, y: rr.maxY), options: [])
-        ctx.setFillColor(rgb(1, 1, 1, 0.09)); ctx.fill(CGRect(x: rr.minX, y: rr.midY, width: rr.width, height: rr.height / 2))
         ctx.restoreGState()
-        ctx.setStrokeColor(rgb(r, g, b, 0.65)); ctx.setLineWidth(0.8); ctx.addPath(path); ctx.strokePath()
-        var dy: CGFloat = 0
-        if let lv = level(c) {
-            let bw = rr.width - 18, bx = rr.minX + 9, by = rr.minY + 3.4
-            ctx.setFillColor(rgb(1, 1, 1, 0.16)); ctx.fill(CGRect(x: bx, y: by, width: bw, height: 2))
-            ctx.setFillColor(rgb(r, g, b, 0.95)); ctx.fill(CGRect(x: bx, y: by, width: bw * lv, height: 2))
-            dy = 2
-        }
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 5, color: rgb(r, g, b, 0.9))
-        drawCtlIcon(ctx, c, CGPoint(x: rr.midX, y: rr.midY + dy))
-        ctx.restoreGState()
+        ctx.setStrokeColor(rgb(1, 1, 1, 0.10 + 0.12 * flash)); ctx.setLineWidth(0.6); ctx.addPath(path); ctx.strokePath()
+        drawCtlIcon(ctx, c, CGPoint(x: rr.midX, y: rr.midY))
     }
 
     private func drawCtlIcon(_ ctx: CGContext, _ c: Ctl, _ p: CGPoint) {
         ctx.saveGState(); ctx.translateBy(x: p.x, y: p.y)
-        let w = rgb(1, 1, 1, 0.97)
+        let w = rgb(0.92, 0.92, 0.94, 0.96)
         ctx.setStrokeColor(w); ctx.setFillColor(w); ctx.setLineWidth(1.5); ctx.setLineCap(.round); ctx.setLineJoin(.round)
         func tri(_ x0: CGFloat, _ dir: CGFloat) {
             ctx.move(to: CGPoint(x: x0 + dir * 6.5, y: 0)); ctx.addLine(to: CGPoint(x: x0, y: 5.5)); ctx.addLine(to: CGPoint(x: x0, y: -5.5))
@@ -1730,6 +1744,95 @@ extension DecorView {
             default: break
             }
         }
+    }
+
+    // MARK: Easter egg (ketuk cepat 8x di mode animasi)
+
+    private static var glyphCache: [String: CGImage] = [:]
+    private func glyphImage(_ ch: String, head: Bool) -> CGImage? {
+        let key = ch + (head ? "!" : "")
+        if let g = DecorView.glyphCache[key] { return g }
+        let sc: CGFloat = 2
+        guard let c = CGContext(data: nil, width: Int(10 * sc), height: Int(12 * sc), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.scaleBy(x: sc, y: sc)
+        let ns = NSGraphicsContext(cgContext: c, flipped: false)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ns
+        let str = NSAttributedString(string: ch, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 8, weight: .bold),
+            .foregroundColor: head ? NSColor.white : NSColor(red: 0.1, green: 1, blue: 0.35, alpha: 1)])
+        let z = str.size(); str.draw(at: NSPoint(x: 5 - z.width / 2, y: 6 - z.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        let img = c.makeImage()
+        if let img { DecorView.glyphCache[key] = img }
+        return img
+    }
+
+    func registerTap() {
+        let now = CACurrentMediaTime()
+        tapStamps = tapStamps.filter { now - $0 < 2.2 } + [now]
+        if tapStamps.count >= 8, mode == .animation, !launching, eggT == 0 {
+            tapStamps.removeAll(); eggT = 0.001; eggKind = Int.random(in: 0..<2)
+            matrixCols = (0..<Int(W / 9)).map { _ in (y: rnd(0, H), v: rnd(30, 70), ch: (0..<5).map { _ in String(["0", "1", "ｱ", "ｲ", "ｳ", "ｴ", "ｵ", "ﾊ", "ﾐ", "ﾇ", "7", "9"].randomElement()!) }) }
+        }
+    }
+
+    func drawEgg(_ ctx: CGContext) {
+        let e = eggT, total: CGFloat = 4.3
+        let fadeIn = min(1, e / 0.25), fadeOut = min(1, (total - e) / 0.5), a = min(fadeIn, fadeOut)
+        ctx.setFillColor(rgb(0, 0, 0, 0.82 * a)); ctx.fill(bounds)
+        if eggKind == 0 {
+            // 👽 UFO menculik layar
+            let enter = min(1, e / 1.1), ease = 1 - pow(1 - enter, 3)
+            let leave = max(0, (e - 3.4) / 0.9)
+            let ux = W + 60 - (W / 2 + 60) * ease - leave * leave * (W + 200)
+            let uy = H * 0.74 + sin(e * 6) * 1.2
+            let beamOn = e > 1.2 && e < 3.3
+            for k in 0..<14 {   // bintang latar melintas cepat
+                let sx = (W - (CGFloat(k) * 97 + e * (120 + CGFloat(k % 4) * 60)).truncatingRemainder(dividingBy: W))
+                ctx.setFillColor(rgb(1, 1, 1, 0.5 * a)); ctx.fill(CGRect(x: sx, y: CGFloat((k * 7) % 26) + 2, width: 2.5, height: 0.8))
+            }
+            if beamOn {
+                let flick = 0.55 + 0.25 * sin(e * 40)
+                ctx.saveGState()
+                ctx.move(to: CGPoint(x: ux - 7, y: uy - 3)); ctx.addLine(to: CGPoint(x: ux + 7, y: uy - 3))
+                ctx.addLine(to: CGPoint(x: ux + 24, y: 0)); ctx.addLine(to: CGPoint(x: ux - 24, y: 0)); ctx.closePath()
+                ctx.setFillColor(rgb(0.6, 1, 0.55, 0.38 * flick * a)); ctx.fillPath(); ctx.restoreGState()
+                for k in 0..<5 {   // partikel terhisap ke atas
+                    let py = (e * 18 + CGFloat(k) * 6).truncatingRemainder(dividingBy: H * 0.7)
+                    ctx.setFillColor(rgb(0.8, 1, 0.7, 0.8 * a)); ctx.fillEllipse(in: CGRect(x: ux + sin(e * 5 + CGFloat(k) * 2) * 9 * (1 - py / H), y: py, width: 1.8, height: 1.8))
+                }
+            }
+            // badan UFO
+            ctx.setFillColor(rgb(0.55, 0.6, 0.7, a)); ctx.fillEllipse(in: CGRect(x: ux - 18, y: uy - 4, width: 36, height: 8))
+            ctx.setFillColor(rgb(0.4, 1, 0.75, 0.9 * a)); ctx.fillEllipse(in: CGRect(x: ux - 8, y: uy, width: 16, height: 10))
+            ctx.setFillColor(rgb(1, 1, 1, 0.5 * a)); ctx.fillEllipse(in: CGRect(x: ux - 4, y: uy + 4, width: 4, height: 3))
+            for k in -2...2 {
+                let on = Int(e * 8 + CGFloat(k)) % 2 == 0
+                ctx.setFillColor(on ? rgb(1, 0.9, 0.3, a) : rgb(1, 0.4, 0.4, a)); ctx.fillEllipse(in: CGRect(x: ux + CGFloat(k) * 7 - 1.4, y: uy - 2.6, width: 2.8, height: 2.8))
+            }
+            if e > 1.3 && e < 3.3 { drawText("WE COME IN PEACE 👽", x: W / 2 - 110, y: H / 2 + 2, size: 12, color: NSColor(red: 0.6, green: 1, blue: 0.6, alpha: a), align: .right) }
+            if e > 0.3 && e < 1.2 { drawText("⚠️ UNIDENTIFIED OBJECT", x: W / 2 - 80, y: H / 2, size: 11, color: NSColor(red: 1, green: 0.4, blue: 0.4, alpha: a), align: .right) }
+        } else {
+            // 🟩 hujan kode ala Matrix
+            for (i, c) in matrixCols.enumerated() {
+                let x = CGFloat(i) * 9 + 4
+                let head = (c.y + e * c.v).truncatingRemainder(dividingBy: H + 40)
+                for (k, ch) in c.ch.enumerated() {
+                    let y = H - head + CGFloat(k) * 6.5 - 14
+                    if y < -6 || y > H + 6 { continue }
+                    let al = (k == 0 ? 1.0 : 0.75 - CGFloat(k) * 0.14) * a
+                    if let img = glyphImage(ch, head: k == 0) {   // glyph di-cache sebagai gambar: jauh lebih murah dari menggambar teks tiap frame
+                        ctx.saveGState(); ctx.setAlpha(al); ctx.draw(img, in: CGRect(x: x - 5, y: y - 6, width: 10, height: 12)); ctx.restoreGState()
+                    }
+                }
+            }
+            if e < 0.5 { for _ in 0..<4 { ctx.setFillColor(rgb(0, 1, 0.4, 0.25)); ctx.fill(CGRect(x: 0, y: rnd(0, H), width: W, height: rnd(1, 4))) } }
+            let msg = e < 2.3 ? "WAKE UP, HUMAN..." : "...just kidding. Keep coding 🚀"
+            let shown = e < 2.3 ? String(msg.prefix(Int(e * 14))) : msg
+            ctx.setFillColor(rgb(0, 0, 0, 0.55 * a)); ctx.fill(CGRect(x: W / 2 - 170, y: H / 2 - 9, width: 340, height: 18))
+            drawText(shown, x: W / 2, y: H / 2, size: 12, color: NSColor(red: 0.3, green: 1, blue: 0.5, alpha: a), align: .center)
+        }
+        if e < 0.15 { ctx.setFillColor(rgb(1, 1, 1, 0.9 * (1 - e / 0.15))); ctx.fill(bounds) }   // kilatan awal
     }
 
     // MARK: Umum
