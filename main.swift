@@ -2190,7 +2190,7 @@ final class DecorView: NSView {
         }
     }
 
-    private let panelHoldTime = 1.0
+    private let panelHoldTime = 0.5
 
     private func stepPanel(_ now: Double) {
         if panelTouchActive, !panelFingerDown, now - panelLastTouch > 0.7 { panelTouchActive = false; panelTouchStart = 0 }   // jari sudah lepas
@@ -2199,7 +2199,7 @@ final class DecorView: NSView {
             if holding {
                 let e = now - panelTouchStart
                 if e >= panelHoldTime { activatePanel() }
-                else if e >= 0.2 { showHoldDot(progress: CGFloat(e / panelHoldTime)) }   // petunjuk tahan: lingkaran posisi jari + cincin hitung mundur
+                else if e >= 0.12 { showHoldDot(progress: CGFloat(e / panelHoldTime)) }   // petunjuk tahan: lingkaran posisi jari + cincin hitung mundur
             } else if panelPending { hidePanel() }
         }
         guard panelPending || panelShown else { return }
