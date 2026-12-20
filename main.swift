@@ -324,6 +324,37 @@ enum Sys {
         async { for a in options where runSync("/usr/bin/open", a).0 == 0 { break } }
     }
 
+    /// Kunci layar sungguhan (minta kata sandi), bukan hanya mematikan layar.
+    static func lockScreen() {
+        if let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+           let sym = dlsym(h, "SACLockScreenImmediate") {
+            typealias Fn = @convention(c) () -> Int32
+            _ = unsafeBitCast(sym, to: Fn.self)()
+        } else {
+            runSync("/usr/bin/pmset", ["displaysleepnow"])
+        }
+    }
+
+    /// Buka Spotlight dengan pintasan ⌘Spasi (app Spotlight tidak bisa dibuka lewat `open` di macOS ini).
+    static func spotlight() {
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: down)
+            e?.flags = .maskCommand
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// Perintah media lewat MediaRemote (tanpa izin Aksesibilitas): 2 = putar/jeda, 4 = berikutnya, 5 = sebelumnya.
+    private static let mediaRemote = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)
+    static func mediaCommand(_ cmd: UInt32, fallbackKey: Int) {
+        typealias Fn = @convention(c) (UInt32, CFDictionary?) -> Bool
+        if let h = mediaRemote, let sym = dlsym(h, "MRMediaRemoteSendCommand") {
+            _ = unsafeBitCast(sym, to: Fn.self)(cmd, nil)
+        } else {
+            mediaKey(fallbackKey)
+        }
+    }
+
     /// Tombol media sistem (putar/jeda, berikutnya, sebelumnya).
     static func mediaKey(_ key: Int) {
         for down in [true, false] {
@@ -408,6 +439,7 @@ final class DecorView: NSView {
     private var last = CACurrentMediaTime()
     private var builtW: CGFloat = 0
     private var fish: [P] = [], weeds: [P] = [], stars: [P] = [], buildings: [P] = []
+    private var aquaBG: CGImage?, aquaBGW: CGFloat = 0   // latar akuarium (karang dll.) digambar sekali lalu di-cache
     private var windows: [P] = [], blades: [P] = [], flies: [P] = [], particles: [P] = []
     private var attractX: CGFloat = 0, attractTime: CGFloat = 0
     private var warp: [P] = [], ridge: [CGFloat] = [], birds: [P] = [], palms: [P] = []
@@ -423,12 +455,26 @@ final class DecorView: NSView {
     private var prefWidth: NSLayoutConstraint?
     private var paused = false { didSet { if paused != oldValue { syncAudio() } } }
     private var audioChecked = false
-    private var eggT: CGFloat = 0, eggKind = 0, tapStamps: [Double] = []
+    private var eggT: CGFloat = 0, eggKind = 0, eggNext: CGFloat = CGFloat.random(in: 120...420)
     private var cameoT: CGFloat = 0, cameoNext: CGFloat = CGFloat.random(in: 305...800), cameoX: CGFloat = 0, loveAcc: CGFloat = 0, cameoAux = 0
     private var catWhite = false
     private var sagaPhase = 0, sagaT: CGFloat = 0, mouseX: CGFloat = 0, catSquash: CGFloat = 1
     private var cameoVar = 0, cameoP: CGFloat = 0, loveM: CGFloat = 0, loveEnd = false
+    private var lastDraw: Double = 0
+    private var activeUntil: Double = 0   // sampai kapan tetap 60 fps setelah sentuhan terakhir
+    private let eggHold: Double = 1.0
+    private var zoneAlt = false   // area easter egg di akuarium: bergantian parade / hiu
     private var holdStart: Double = 0, holdX: CGFloat = 0   // tahan di samping tombol roket 3 dtk -> cameo
+    // Panel kontrol di layar utama: muncul saat Touch Bar ditahan (mode animasi), bisa diklik mouse/trackpad.
+    private var panelWin: NSPanel?
+    private var panelView: ControlPanelView?
+    private var panelShown = false, panelPending = false
+    private var clickMonitor: Any?
+    private var dotWin: NSPanel?
+    private var dotView: HoldDotView?
+    private var panelTouchStart: Double = 0, panelTouchX: CGFloat = 0, panelTouchActive = false, panelLastTouch: Double = 0, panelLastX: CGFloat = 0
+    private var panelFingerDown = false, panelShownAt: Double = 0, panelSuppress = false, panelSuppressX: CGFloat = 0
+    private var panelHideAt: Double = 0, panelMouseInside = false
     private var matrixCols: [(y: CGFloat, v: CGFloat, ch: [String])] = []
     // Menu 🚀: tap untuk memanjangkan menu berisi ✕ dan pintasan semua tema.
     var onHide: (() -> Void)?
@@ -505,7 +551,8 @@ final class DecorView: NSView {
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.paused = false }
         }
-        let tm = Timer(timeInterval: 1.0 / 120.0, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        let tm = Timer(timeInterval: 1.0 / 60.0, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        tm.tolerance = 0.004   // beri kesempatan CPU digabung/tidur
         RunLoop.main.add(tm, forMode: .common)
         timer = tm
     }
@@ -517,10 +564,21 @@ final class DecorView: NSView {
     // Susun ulang objek tetap (bintang, rumput, dst.) sesuai lebar.
     private func build() {
         builtW = W
-        fish = (0..<9).map { _ in
+        // 0 ikan biasa, 1 ikan badut, 2 blue tang, 3 kuda laut, 4 ubur-ubur, 5 kepiting, 6 buntal, 7 angelfish
+        fish = [0, 0, 0, 1, 1, 2, 2, 7, 6, 3, 3, 4, 4, 4, 5, 5].map { k in
             let dir: CGFloat = Bool.random() ? 1 : -1
-            return P(x: rnd(0, W), y: rnd(7, H - 7), vx: dir * rnd(14, 40), size: rnd(0.7, 1.25), phase: rnd(0, 6.3), hue: rnd(0, 1))
+            var f = P(x: rnd(0, W), y: rnd(7, H - 7), vx: dir * rnd(14, 40), size: rnd(0.7, 1.25), phase: rnd(0, 6.3), hue: rnd(0, 1))
+            f.kind = k
+            switch k {
+            case 3: f.vx = dir * rnd(5, 9); f.size = rnd(0.85, 1.1)
+            case 4: f.vx = dir * rnd(3, 7); f.y = rnd(10, H - 8); f.size = rnd(0.8, 1.1); f.hue = rnd(0.75, 0.97)
+            case 5: f.vx = dir * rnd(7, 13); f.y = 4.6; f.size = rnd(0.8, 1)
+            case 6: f.vx = dir * rnd(10, 18); f.size = rnd(0.85, 1.1)
+            default: break
+            }
+            return f
         }
+        aquaBG = nil
         weeds = stride(from: rnd(10, 40), to: W, by: 70).map { P(x: $0 + rnd(-15, 15), size: rnd(H * 0.45, H * 0.9), phase: rnd(0, 6.3), hue: rnd(0.28, 0.4)) }
         stars = (0..<Int(W / 7)).map { _ in P(x: rnd(0, W), y: rnd(4, H), size: rnd(0.5, 1.6), phase: rnd(0, 6.3), hue: rnd(1, 4)) }
         buildings = []; windows = []
@@ -555,8 +613,12 @@ final class DecorView: NSView {
         let now = CACurrentMediaTime()
         if paused { last = now; return }    // layar tidur/terkunci: tidak perlu menggambar
         if !audioChecked, window != nil { audioChecked = true; syncAudio(); if UserDefaults.standard.bool(forKey: "cameoNow") { cameoNext = 3 } }
-        // ~60 fps (sama dengan refresh Touch Bar); turun ke 30 fps saat Low Power Mode
-        if now - last < (ProcessInfo.processInfo.isLowPowerModeEnabled ? 0.0325 : 0.0145) { return }
+        // Hemat daya: 30 fps saat santai (20 fps di Low Power Mode), 60 fps hanya saat ada interaksi/transisi/permainan.
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let busy = launching || landing || menuT > 0.01 || menuOpen || rocketState != .idle || isGame || eggT > 0
+            || panelShown || panelPending || panelTouchActive || now < activeUntil
+        let minGap: Double = busy ? (lowPower ? 0.0325 : 0.0145) : (mode == .control ? 0.5 : (lowPower ? 0.048 : 0.0315))
+        if now - last < minGap { return }
         let dt = CGFloat(min(now - last, 0.05))
         last = now
         guard let win = window, W > 50, H > 10 else { return }
@@ -568,8 +630,11 @@ final class DecorView: NSView {
         if eggT > 0 { eggT += dt; if eggT > 4.3 { eggT = 0 } }
         if holdStart > 0 {
             if mode != .animation || launching || menuT > 0.05 || cameoT > 0 { holdStart = 0 }
-            else if now - holdStart >= 3 { holdStart = 0; beginCameo(); sparkles(x: holdX, y: H / 2, n: 18) }
+            else if now - holdStart >= eggHold { holdStart = 0; zoneAlt.toggle(); beginCameo(); if theme == .akuarium { cameoVar = zoneAlt ? 1 : 0 }; sparkles(x: holdX, y: H / 2, n: 18) }
         }
+        stepPanel(now)
+        if mode == .control, !busy, fade <= 0, ctlFlash.allSatisfy({ $0 <= 0 }), now - lastDraw < 0.5 { return }   // Mode Kontrol diam: tidak perlu menggambar ulang
+        lastDraw = now
         needsDisplay = true
         displayIfNeeded()                   // gambar langsung di frame ini, bukan menunggu siklus berikutnya
     }
@@ -583,6 +648,10 @@ final class DecorView: NSView {
         if mode != .animation { stepMode(dt) }
         if mode == .animation {
         if cameoT > 0 { stepCameo(dt) } else if !launching && fade <= 0 && menuT < 0.05 && eggT == 0 { cameoNext -= dt; if cameoNext <= 0 { beginCameo() } }
+        if eggT == 0, cameoT == 0, !launching, fade <= 0, menuT < 0.05, !panelShown, !panelPending {
+            eggNext -= dt
+            if eggNext <= 0 { eggNext = rnd(240, 720); startEgg() }
+        }
         switch theme {
         case .kucing: stepCat(dt)
         case .aurora:
@@ -625,8 +694,9 @@ final class DecorView: NSView {
                 let boost: CGFloat = f.life > 0 ? 3.5 : 1
                 f.x += f.vx * boost * dt
                 f.life -= dt
-                if f.vx > 0, f.x > W + 20 { f.x = -20; f.y = rnd(7, H - 7) }
-                if f.vx < 0, f.x < -20 { f.x = W + 20; f.y = rnd(7, H - 7) }
+                let ny: CGFloat = f.kind == 5 ? 4.6 : (f.kind == 4 ? rnd(10, H - 8) : rnd(7, H - 7))
+                if f.vx > 0, f.x > W + 20 { f.x = -20; f.y = ny }
+                if f.vx < 0, f.x < -20 { f.x = W + 20; f.y = ny }
                 fish[i] = f
             }
             if rnd(0, 1) < dt * 4 { particles.append(P(x: rnd(0, W), y: 2, vy: rnd(8, 16), size: rnd(0.8, 2), phase: rnd(0, 6.3), life: 10, kind: 0)) }
@@ -677,10 +747,17 @@ final class DecorView: NSView {
 
     // MARK: Sentuhan — hiasan bereaksi saat Touch Bar disentuh
 
-    override func touchesBegan(with event: NSEvent) { handle(event, began: true) }
-    override func touchesMoved(with event: NSEvent) { handle(event, began: false) }
-    override func touchesEnded(with event: NSEvent) { holdIdx = -1; holdStart = 0 }
-    override func touchesCancelled(with event: NSEvent) { holdIdx = -1; holdStart = 0 }
+    /// Posisi jari dibaca dari setiap kejadian sentuhan supaya lingkaran petunjuk mengikuti jari secara langsung.
+    private func trackFinger(_ event: NSEvent) {
+        activeUntil = CACurrentMediaTime() + 2.5
+        guard let t = event.touches(matching: .touching, in: self).first else { return }
+        panelLastX = t.location(in: self).x
+        if panelPending || panelShown { updateDotPosition() }
+    }
+    override func touchesBegan(with event: NSEvent) { trackFinger(event); handle(event, began: true) }
+    override func touchesMoved(with event: NSEvent) { trackFinger(event); handle(event, began: false) }
+    override func touchesEnded(with event: NSEvent) { holdIdx = -1; holdStart = 0; panelTouchEnded() }
+    override func touchesCancelled(with event: NSEvent) { holdIdx = -1; holdStart = 0; panelTouchEnded() }
 
     private func handle(_ event: NSEvent, began: Bool) {
         if eggT > 0 { return }
@@ -693,15 +770,35 @@ final class DecorView: NSView {
             return
         }
         if isGame { handleGame(event); return }
+        if panelShown {   // panel kontrol terbuka: tiap ketukan di Touch Bar menjalankan tombol kontrol di posisi yang sama
+            let n = CACurrentMediaTime()
+            for touch in event.touches(matching: began ? .began : .moved, in: self) {
+                let x = touch.location(in: self).x
+                if began {
+                    // jari yang masih menahan sejak panel muncul tidak dihitung, sampai jari diangkat atau pindah posisi
+                    if panelSuppress, abs(x - panelSuppressX) > 25 { panelSuppress = false }
+                    if !panelSuppress, let i = ctlRects().firstIndex(where: { $0.insetBy(dx: -2.5, dy: 0).contains(CGPoint(x: x, y: H / 2)) }) { pressCtl(i, initial: true) }
+                    panelTouchActive = true; panelFingerDown = true
+                }
+                panelLastTouch = n; panelLastX = x
+            }
+            return
+        }
         for touch in event.touches(matching: began ? .began : .moved, in: self) {
             let p = touch.location(in: self)
             if let i = menuItem(at: p.x) {
                 if began { tapMenu(i) }
                 continue
             }
-            if began { registerTap() }
             // area tepat di kanan tombol roket: tahan 3 detik memunculkan easter egg tema ini
-            let inZone = p.x > slot + 1 && p.x < slot + 56 && menuT < 0.05
+            let inZone = p.x > slot + 1 && p.x < 2 * slot + 3 && menuT < 0.05
+            if began {
+                let n = CACurrentMediaTime()
+                // sentuhan tahan dikirim sistem sebagai rentetan began/ended pendek: satu tahanan = rentetan di posisi yang sama
+                if n - panelLastTouch > 0.7 || abs(p.x - panelTouchX) > 40 { panelTouchStart = inZone ? 0 : n; panelTouchX = p.x }   // area easter egg tidak membuka panel kontrol
+                panelLastTouch = n; panelLastX = p.x; panelTouchActive = true; panelFingerDown = true
+            } else { panelLastTouch = CACurrentMediaTime(); panelLastX = p.x }
+            if !began, panelTouchStart > 0, abs(p.x - panelTouchX) > 90 { panelTouchStart = 0 }
             if began, inZone, !launching, cameoT == 0, eggT == 0 { holdStart = CACurrentMediaTime(); holdX = p.x }
             else if !began, holdStart > 0, !inZone { holdStart = 0 }
             let x = p.x, y = min(max(p.y, 4), H - 4)
@@ -762,7 +859,7 @@ final class DecorView: NSView {
         if mode == .animation { drawCloseButton(ctx) }
         if eggT > 0 { drawEgg(ctx) }
         if holdStart > 0 {   // cincin progres tahan 3 detik
-            let h = min(1, CGFloat(CACurrentMediaTime() - holdStart) / 3)
+            let h = min(1, CGFloat(CACurrentMediaTime() - holdStart) / CGFloat(eggHold))
             if h > 0.12 {
                 ctx.saveGState(); ctx.setLineCap(.round); ctx.setLineWidth(2)
                 ctx.setStrokeColor(rgb(1, 1, 1, 0.18 + 0.2 * h)); ctx.strokeEllipse(in: CGRect(x: holdX - 9, y: H / 2 - 9, width: 18, height: 18))
@@ -972,7 +1069,8 @@ final class DecorView: NSView {
     }
 
     private func drawAquarium(_ ctx: CGContext) {
-        vgrad(ctx, top: rgb(0.12, 0.5, 0.8), bottom: rgb(0.02, 0.15, 0.38))
+        if aquaBG == nil || abs(aquaBGW - W) > 1 { aquaBG = renderAquaBG(); aquaBGW = W }
+        if let bg = aquaBG { ctx.draw(bg, in: bounds) } else { vgrad(ctx, top: rgb(0.12, 0.5, 0.8), bottom: rgb(0.02, 0.15, 0.38)) }
         // berkas cahaya
         ctx.setFillColor(rgb(1, 1, 1, 0.05))
         for k in 0..<6 {
@@ -985,31 +1083,471 @@ final class DecorView: NSView {
         for (i, w) in weeds.enumerated() {
             ctx.setStrokeColor(hsb(w.hue, 0.7, 0.55))
             ctx.move(to: CGPoint(x: w.x, y: 0))
-            for k in 1...8 {
-                let f = CGFloat(k) / 8
+            for k in 1...6 {
+                let f = CGFloat(k) / 6
                 ctx.addLine(to: CGPoint(x: w.x + sin(t * 1.3 + CGFloat(i) + f * 3) * 3.5 * f, y: f * w.size))
             }
             ctx.strokePath()
         }
-        // pasir
-        ctx.setFillColor(rgb(0.78, 0.68, 0.46)); ctx.fill(CGRect(x: 0, y: 0, width: W, height: 2.5))
-        // ikan
-        for f in fish {
-            let dir: CGFloat = f.vx >= 0 ? 1 : -1
-            ctx.saveGState()
-            ctx.translateBy(x: f.x, y: f.y + sin(t * 2 + f.phase) * 1.5)
-            ctx.scaleBy(x: dir * f.size, y: f.size)
-            let wig = sin(t * (f.life > 0 ? 22 : 9) + f.phase) * 1.3
-            ctx.setFillColor(hsb(f.hue + 0.05, 0.85, 0.9))
-            ctx.move(to: CGPoint(x: -5, y: 0)); ctx.addLine(to: CGPoint(x: -10.5, y: 3.8 + wig))
-            ctx.addLine(to: CGPoint(x: -10.5, y: -3.8 + wig)); ctx.closePath(); ctx.fillPath()
-            ctx.setFillColor(hsb(f.hue, 0.75, 1))
-            ctx.fillEllipse(in: CGRect(x: -6.5, y: -3.6, width: 13, height: 7.2))
-            ctx.setFillColor(rgb(1, 1, 1, 0.35)); ctx.fillEllipse(in: CGRect(x: -3, y: 0.5, width: 6, height: 2))
-            ctx.setFillColor(rgb(1, 1, 1)); ctx.fillEllipse(in: CGRect(x: 2.4, y: -0.2, width: 2.4, height: 2.4))
-            ctx.setFillColor(rgb(0, 0, 0)); ctx.fillEllipse(in: CGRect(x: 3.4, y: 0.4, width: 1.2, height: 1.2))
-            ctx.restoreGState()
+        for f in fish { drawAquaFish(ctx, f) }
+    }
+
+    private func drawAquaFish(_ ctx: CGContext, _ f: P) {
+        let dir: CGFloat = f.vx >= 0 ? 1 : -1
+        var y = f.y
+        switch f.kind {
+        case 5: break
+        case 4: y += sin(t * 0.9 + f.phase) * 4
+        case 3: y += sin(t * 1.1 + f.phase) * 3
+        default: y += sin(t * 2 + f.phase) * 1.5
         }
+        let fast = f.life > 0
+        let wig = sin(t * (fast ? 22 : 9) + f.phase) * 1.3
+        ctx.saveGState()
+        ctx.translateBy(x: f.x, y: y)
+        ctx.scaleBy(x: dir * f.size, y: f.size)
+        switch f.kind {
+        case 1: drawClownfish(ctx, wig)
+        case 2: drawBlueTang(ctx, wig)
+        case 3: drawSeahorse(ctx, f.phase)
+        case 4: drawJellyfish(ctx, f.phase, f.hue)
+        case 5: drawCrab(ctx, f.phase, fast)
+        case 6: drawPufferfish(ctx, wig)
+        case 7: drawAngelfish(ctx, wig)
+        default: drawGenericFish(ctx, hue: f.hue, wig: wig)
+        }
+        ctx.restoreGState()
+    }
+
+    /// Bentuk badan ikan: hidung di (nose,0), puncak punggung di x=peak, pangkal ekor di tailX.
+    private func fishBody(nose: CGFloat, tailX: CGFloat, top: CGFloat, bot: CGFloat, peak: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: nose, y: -0.2))
+        p.addCurve(to: CGPoint(x: peak, y: top), control1: CGPoint(x: nose, y: top * 0.55), control2: CGPoint(x: peak + 3.5, y: top))
+        p.addCurve(to: CGPoint(x: tailX, y: 0.9), control1: CGPoint(x: peak - 4, y: top), control2: CGPoint(x: tailX + 2, y: 1.8))
+        p.addLine(to: CGPoint(x: tailX, y: -0.9))
+        p.addCurve(to: CGPoint(x: peak, y: -bot), control1: CGPoint(x: tailX + 2, y: -1.8), control2: CGPoint(x: peak - 4, y: -bot))
+        p.addCurve(to: CGPoint(x: nose, y: -0.2), control1: CGPoint(x: peak + 3.5, y: -bot), control2: CGPoint(x: nose, y: -bot * 0.55))
+        p.closeSubpath()
+        return p
+    }
+
+    /// Isi badan dengan gradasi punggung→perut + kilau, lalu `inner` (garis, bercak) dipotong sesuai badan.
+    private func paintBody(_ ctx: CGContext, _ path: CGPath, top: CGColor, mid: CGColor, belly: CGColor, h: CGFloat, outline: CGColor, inner: (() -> Void)? = nil) {
+        ctx.saveGState(); ctx.addPath(path); ctx.clip()
+        ctx.drawLinearGradient(cachedGradient([belly, mid, top], [0, 0.5, 1]), start: CGPoint(x: 0, y: -h), end: CGPoint(x: 0, y: h), options: [])
+        inner?()
+        ctx.setFillColor(rgb(1, 1, 1, 0.28)); ctx.fillEllipse(in: CGRect(x: -3.5, y: h * 0.38, width: 8, height: h * 0.22))
+        ctx.restoreGState()
+        ctx.setStrokeColor(outline); ctx.setLineWidth(0.35); ctx.addPath(path); ctx.strokePath()
+    }
+
+    /// Ekor bercabang yang melengkung dan mengibas.
+    private func fishTail(_ ctx: CGContext, _ c: CGColor, x: CGFloat, len: CGFloat, h: CGFloat, wig: CGFloat) {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: x + 1, y: 0.8))
+        p.addQuadCurve(to: CGPoint(x: x - len, y: h + wig), control: CGPoint(x: x - len * 0.4, y: h * 0.7 + wig * 0.4))
+        p.addQuadCurve(to: CGPoint(x: x - len * 0.62, y: wig * 0.6), control: CGPoint(x: x - len * 0.55, y: h * 0.45 + wig * 0.6))
+        p.addQuadCurve(to: CGPoint(x: x - len, y: -h + wig), control: CGPoint(x: x - len * 0.55, y: -h * 0.45 + wig * 0.6))
+        p.addQuadCurve(to: CGPoint(x: x + 1, y: -0.8), control: CGPoint(x: x - len * 0.4, y: -h * 0.7 + wig * 0.4))
+        p.closeSubpath()
+        ctx.setFillColor(c); ctx.addPath(p); ctx.fillPath()
+        ctx.setStrokeColor(rgb(0, 0, 0, 0.22)); ctx.setLineWidth(0.25)
+        for k in -2...2 { ctx.move(to: CGPoint(x: x + 0.5, y: 0)); ctx.addLine(to: CGPoint(x: x - len * 0.9, y: CGFloat(k) * h * 0.4 + wig * 0.8)) }
+        ctx.strokePath()
+    }
+
+    private func finDorsal(_ ctx: CGContext, _ c: CGColor, x0: CGFloat, x1: CGFloat, y: CGFloat, hgt: CGFloat, sway: CGFloat) {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: x0, y: y)); p.addQuadCurve(to: CGPoint(x: (x0 + x1) / 2 - 0.5, y: y + hgt), control: CGPoint(x: x0, y: y + hgt * 0.9))
+        p.addQuadCurve(to: CGPoint(x: x1 + sway, y: y + hgt * 0.5), control: CGPoint(x: (x0 + x1) / 2, y: y + hgt * 1.05)); p.addLine(to: CGPoint(x: x1, y: y - 0.4)); p.closeSubpath()
+        ctx.setFillColor(c); ctx.addPath(p); ctx.fillPath()
+    }
+
+    private func finPectoral(_ ctx: CGContext, _ c: CGColor, x: CGFloat, y: CGFloat, len: CGFloat, flap: CGFloat) {
+        ctx.saveGState(); ctx.translateBy(x: x, y: y); ctx.rotate(by: flap)
+        ctx.setFillColor(c); ctx.move(to: .zero); ctx.addQuadCurve(to: CGPoint(x: -len, y: -len * 0.45), control: CGPoint(x: -len * 0.4, y: len * 0.3))
+        ctx.addQuadCurve(to: .zero, control: CGPoint(x: -len * 0.4, y: -len * 0.5)); ctx.fillPath(); ctx.restoreGState()
+    }
+
+    private func fishEye(_ ctx: CGContext, x: CGFloat, y: CGFloat, r: CGFloat = 1.3, iris: CGColor = rgb(0.95, 0.75, 0.2)) {
+        ctx.setFillColor(rgb(0.05, 0.05, 0.08)); ctx.fillEllipse(in: CGRect(x: x - r - 0.2, y: y - r - 0.2, width: r * 2 + 0.4, height: r * 2 + 0.4))
+        ctx.setFillColor(iris); ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+        ctx.setFillColor(rgb(0.02, 0.02, 0.05)); ctx.fillEllipse(in: CGRect(x: x - r * 0.55, y: y - r * 0.55, width: r * 1.1, height: r * 1.1))
+        ctx.setFillColor(rgb(1, 1, 1, 0.95)); ctx.fillEllipse(in: CGRect(x: x + r * 0.05, y: y + r * 0.15, width: r * 0.55, height: r * 0.55))
+    }
+
+    private func gillAndMouth(_ ctx: CGContext, gx: CGFloat, h: CGFloat, nose: CGFloat) {
+        ctx.setStrokeColor(rgb(0, 0, 0, 0.3)); ctx.setLineWidth(0.4); ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: gx, y: h * 0.6)); ctx.addQuadCurve(to: CGPoint(x: gx, y: -h * 0.6), control: CGPoint(x: gx - 1.3, y: 0)); ctx.strokePath()
+        ctx.setStrokeColor(rgb(0, 0, 0, 0.5)); ctx.move(to: CGPoint(x: nose, y: -0.6)); ctx.addLine(to: CGPoint(x: nose - 1.2, y: -0.9)); ctx.strokePath()
+    }
+
+    private func scaleHint(_ ctx: CGContext, x0: CGFloat, x1: CGFloat, h: CGFloat) {
+        ctx.setStrokeColor(rgb(0, 0, 0, 0.11)); ctx.setLineWidth(0.3)
+        var row = 0
+        for y in stride(from: -h * 0.7, through: h * 0.7, by: 1.5) {
+            for x in stride(from: x0 + (row % 2 == 0 ? 0 : 0.9), to: x1, by: 1.8) { ctx.addArc(center: CGPoint(x: x, y: y), radius: 0.9, startAngle: .pi * 0.6, endAngle: .pi * 1.4, clockwise: false) }
+            row += 1
+        }
+        ctx.strokePath()
+    }
+
+    private func drawGenericFish(_ ctx: CGContext, hue: CGFloat, wig: CGFloat) {
+        let c1 = hsb(hue, 0.8, 0.95), c2 = hsb(hue + 0.04, 0.65, 1), c3 = hsb(hue + 0.1, 0.25, 1)
+        fishTail(ctx, hsb(hue + 0.03, 0.85, 0.9, 0.95), x: -6, len: 5.5, h: 4, wig: wig)
+        finDorsal(ctx, hsb(hue + 0.03, 0.85, 0.85, 0.95), x0: -4, x1: 2.5, y: 3.5, hgt: 2.6, sway: wig * 0.3)
+        let body = fishBody(nose: 7, tailX: -6.2, top: 3.9, bot: 3.6, peak: 0.5)
+        paintBody(ctx, body, top: c1, mid: c2, belly: c3, h: 4, outline: rgb(0, 0, 0, 0.3)) { self.scaleHint(ctx, x0: -5, x1: 3.5, h: 3.4) }
+        finPectoral(ctx, hsb(hue + 0.03, 0.7, 1, 0.9), x: 1.2, y: -1, len: 3, flap: sin(t * 8) * 0.3)
+        gillAndMouth(ctx, gx: 2.8, h: 3, nose: 7)
+        fishEye(ctx, x: 4.4, y: 0.9, r: 1.2)
+    }
+
+    /// Ikan badut (spesies umum: oranye bergaris putih).
+    private func drawClownfish(_ ctx: CGContext, _ wig: CGFloat) {
+        let orange = rgb(1, 0.5, 0.1)
+        fishTail(ctx, orange, x: -5.5, len: 4.8, h: 3.6, wig: wig)
+        for (x0, x1) in [(-4.0, 1.0), (-1.5, 3.0)] as [(CGFloat, CGFloat)] {
+            finDorsal(ctx, orange, x0: x0, x1: x1, y: 3.5, hgt: 2.4, sway: wig * 0.25)
+            ctx.setStrokeColor(rgb(0.08, 0.05, 0.04)); ctx.setLineWidth(0.4)
+            ctx.move(to: CGPoint(x: x0, y: 3.6)); ctx.addQuadCurve(to: CGPoint(x: x1, y: 4.6), control: CGPoint(x: (x0 + x1) / 2, y: 6.6)); ctx.strokePath()
+        }
+        let body = fishBody(nose: 7, tailX: -5.8, top: 3.9, bot: 3.8, peak: 0.8)
+        paintBody(ctx, body, top: rgb(1, 0.5, 0.08), mid: rgb(1, 0.6, 0.15), belly: rgb(1, 0.78, 0.4), h: 4, outline: rgb(0.1, 0.05, 0.02, 0.5)) {
+            for (bx, w) in [(3.4, 2.0), (-1.4, 2.4), (-5.2, 1.4)] as [(CGFloat, CGFloat)] {
+                ctx.setFillColor(rgb(0.07, 0.05, 0.05)); ctx.fill(CGRect(x: bx - w / 2 - 0.45, y: -5, width: w + 0.9, height: 10))
+                ctx.setFillColor(rgb(0.98, 0.98, 0.96)); ctx.fill(CGRect(x: bx - w / 2, y: -5, width: w, height: 10))
+            }
+        }
+        finPectoral(ctx, rgb(1, 0.55, 0.12), x: 2, y: -1, len: 2.8, flap: sin(t * 9) * 0.35)
+        ctx.setFillColor(orange); ctx.move(to: CGPoint(x: -0.5, y: -3.5)); ctx.addQuadCurve(to: CGPoint(x: 1.6, y: -5.4), control: CGPoint(x: 0.4, y: -4.8)); ctx.addLine(to: CGPoint(x: 2.2, y: -3.4)); ctx.fillPath()
+        fishEye(ctx, x: 4.7, y: 1, r: 1.1, iris: rgb(0.9, 0.7, 0.2))
+        ctx.setStrokeColor(rgb(0, 0, 0, 0.5)); ctx.setLineWidth(0.4); ctx.move(to: CGPoint(x: 6.9, y: -0.8)); ctx.addLine(to: CGPoint(x: 5.9, y: -1)); ctx.strokePath()
+    }
+
+    /// Ikan blue tang (spesies umum: biru dengan ekor kuning).
+    private func drawBlueTang(_ ctx: CGContext, _ wig: CGFloat) {
+        let yellow = rgb(1, 0.85, 0.12)
+        fishTail(ctx, yellow, x: -5, len: 5, h: 4.2, wig: wig)
+        finDorsal(ctx, rgb(0.1, 0.3, 0.85), x0: -4.5, x1: 3, y: 4.2, hgt: 2.4, sway: wig * 0.3)
+        ctx.setStrokeColor(rgb(0.9, 0.8, 0.2)); ctx.setLineWidth(0.4); ctx.move(to: CGPoint(x: -4.5, y: 4.3)); ctx.addLine(to: CGPoint(x: 3, y: 4.3)); ctx.strokePath()
+        let body = fishBody(nose: 6.8, tailX: -5.4, top: 4.7, bot: 4.4, peak: -0.2)
+        paintBody(ctx, body, top: rgb(0.1, 0.3, 0.9), mid: rgb(0.2, 0.55, 1), belly: rgb(0.45, 0.75, 1), h: 4.7, outline: rgb(0.02, 0.1, 0.4, 0.6)) {
+            ctx.setStrokeColor(rgb(0.03, 0.05, 0.22)); ctx.setLineWidth(1.5); ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: -4.5, y: 1.2)); ctx.addCurve(to: CGPoint(x: 2.2, y: -1.2), control1: CGPoint(x: -2, y: 4.2), control2: CGPoint(x: 1.5, y: 3.4))
+            ctx.addQuadCurve(to: CGPoint(x: 0, y: -3.4), control: CGPoint(x: 3.4, y: -3)); ctx.strokePath()
+            ctx.setFillColor(rgb(0.03, 0.05, 0.22)); ctx.fillEllipse(in: CGRect(x: 4.4, y: 0.2, width: 3, height: 3))
+        }
+        finPectoral(ctx, yellow, x: 1.8, y: -1.4, len: 3.2, flap: sin(t * 8) * 0.3)
+        fishEye(ctx, x: 4.6, y: 1.3, r: 1, iris: rgb(0.9, 0.8, 0.3))
+    }
+
+    private func drawAngelfish(_ ctx: CGContext, _ wig: CGFloat) {
+        let fin = rgb(1, 0.85, 0.45, 0.85)
+        fishTail(ctx, fin, x: -4, len: 4.2, h: 3, wig: wig)
+        ctx.setFillColor(fin)
+        ctx.move(to: CGPoint(x: 0, y: 3.6)); ctx.addQuadCurve(to: CGPoint(x: -7.5, y: 11), control: CGPoint(x: -1.8, y: 9.5)); ctx.addQuadCurve(to: CGPoint(x: -3.6, y: 2.4), control: CGPoint(x: -4, y: 6)); ctx.fillPath()
+        ctx.move(to: CGPoint(x: 0, y: -3.6)); ctx.addQuadCurve(to: CGPoint(x: -7.5, y: -11), control: CGPoint(x: -1.8, y: -9.5)); ctx.addQuadCurve(to: CGPoint(x: -3.6, y: -2.4), control: CGPoint(x: -4, y: -6)); ctx.fillPath()
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: 7, y: -0.2)); body.addCurve(to: CGPoint(x: 0, y: 6.6), control1: CGPoint(x: 6.6, y: 3.6), control2: CGPoint(x: 3.8, y: 6.4))
+        body.addCurve(to: CGPoint(x: -4.6, y: 0.8), control1: CGPoint(x: -3, y: 6.6), control2: CGPoint(x: -4.6, y: 3.6)); body.addLine(to: CGPoint(x: -4.6, y: -0.8))
+        body.addCurve(to: CGPoint(x: 0, y: -6.6), control1: CGPoint(x: -4.6, y: -3.6), control2: CGPoint(x: -3, y: -6.6)); body.addCurve(to: CGPoint(x: 7, y: -0.2), control1: CGPoint(x: 3.8, y: -6.4), control2: CGPoint(x: 6.6, y: -3.6)); body.closeSubpath()
+        paintBody(ctx, body, top: rgb(0.95, 0.85, 0.5), mid: rgb(0.98, 0.92, 0.7), belly: rgb(1, 0.97, 0.88), h: 6.6, outline: rgb(0.35, 0.25, 0.1, 0.5)) {
+            ctx.setFillColor(rgb(0.1, 0.09, 0.1, 0.85))
+            for (bx, w) in [(-2.4, 1.2), (0.4, 1.0), (3.2, 0.9)] as [(CGFloat, CGFloat)] { ctx.fill(CGRect(x: bx - w / 2, y: -8, width: w, height: 16)) }
+            self.scaleHint(ctx, x0: -3, x1: 5, h: 5)
+        }
+        fishEye(ctx, x: 4.6, y: 1, r: 1, iris: rgb(0.85, 0.2, 0.15))
+        gillAndMouth(ctx, gx: 3, h: 3.6, nose: 7)
+    }
+
+    private func drawPufferfish(_ ctx: CGContext, _ wig: CGFloat) {
+        fishTail(ctx, rgb(0.88, 0.68, 0.25), x: -4.2, len: 3.8, h: 2.6, wig: wig)
+        ctx.setStrokeColor(rgb(0.62, 0.45, 0.15)); ctx.setLineWidth(0.5); ctx.setLineCap(.round)
+        for k in 0..<14 { let a = CGFloat(k) / 14 * 2 * .pi; ctx.move(to: CGPoint(x: cos(a) * 4.8, y: sin(a) * 4.8)); ctx.addLine(to: CGPoint(x: cos(a) * 6.1, y: sin(a) * 6.1)) }
+        ctx.strokePath()
+        let body = CGPath(ellipseIn: CGRect(x: -5.2, y: -5.2, width: 10.4, height: 10.4), transform: nil)
+        paintBody(ctx, body, top: rgb(0.72, 0.58, 0.25), mid: rgb(0.92, 0.78, 0.38), belly: rgb(1, 0.96, 0.8), h: 5.2, outline: rgb(0.4, 0.3, 0.1, 0.6)) {
+            ctx.setFillColor(rgb(0.35, 0.25, 0.1, 0.55))
+            for (px, py) in [(-3.0, 2.6), (-0.8, 3.6), (1.6, 3.0), (-3.6, 0.2), (-1.6, 1.2), (0.6, 1.6), (-2.4, -1.4)] as [(CGFloat, CGFloat)] { ctx.fillEllipse(in: CGRect(x: px - 0.5, y: py - 0.5, width: 1, height: 1)) }
+        }
+        finPectoral(ctx, rgb(0.95, 0.85, 0.5, 0.9), x: 0.8, y: -1, len: 3, flap: sin(t * 12) * 0.5)
+        fishEye(ctx, x: 2.4, y: 1.4, r: 1.5, iris: rgb(0.3, 0.7, 0.4))
+        ctx.setFillColor(rgb(0.85, 0.5, 0.4)); ctx.fillEllipse(in: CGRect(x: 4.3, y: -1.5, width: 1.6, height: 1.1))
+    }
+
+    private func drawSeahorse(_ ctx: CGContext, _ ph: CGFloat) {
+        let sway = sin(t * 2 + ph) * 0.7
+        let col = rgb(1, 0.7, 0.15), dark = rgb(0.85, 0.45, 0.1)
+        ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        // ekor melingkar
+        ctx.setStrokeColor(col); ctx.setLineWidth(2.1)
+        ctx.move(to: CGPoint(x: 0, y: 3)); ctx.addCurve(to: CGPoint(x: -1.5, y: -5), control1: CGPoint(x: 2.2, y: -1), control2: CGPoint(x: 0.5, y: -4 + sway))
+        ctx.addCurve(to: CGPoint(x: -3.4, y: -4.4), control1: CGPoint(x: -3, y: -6.6), control2: CGPoint(x: -4.8, y: -6)); ctx.strokePath()
+        // badan
+        ctx.setLineWidth(4.2); ctx.move(to: CGPoint(x: 1.2, y: 6)); ctx.addQuadCurve(to: CGPoint(x: 0, y: 1), control: CGPoint(x: -1.2, y: 3.5)); ctx.strokePath()
+        // kepala & moncong
+        ctx.setFillColor(col); ctx.fillEllipse(in: CGRect(x: -0.2, y: 5.4, width: 5, height: 4))
+        ctx.setStrokeColor(col); ctx.setLineWidth(1.5); ctx.move(to: CGPoint(x: 3.8, y: 7.2)); ctx.addLine(to: CGPoint(x: 7.4, y: 6.6)); ctx.strokePath()
+        // sirip punggung & mahkota
+        ctx.setFillColor(dark); ctx.move(to: CGPoint(x: -1, y: 4.6)); ctx.addLine(to: CGPoint(x: -4.2, y: 3.4 + sway * 0.6)); ctx.addLine(to: CGPoint(x: -1, y: 1.4)); ctx.fillPath()
+        ctx.move(to: CGPoint(x: 0.5, y: 9)); ctx.addLine(to: CGPoint(x: 1.6, y: 11)); ctx.addLine(to: CGPoint(x: 2.6, y: 9)); ctx.fillPath()
+        fishEye(ctx, x: 2.8, y: 7.7, r: 0.9)
+    }
+
+    private func drawJellyfish(_ ctx: CGContext, _ ph: CGFloat, _ hue: CGFloat) {
+        let pulse = sin(t * 2.4 + ph)
+        let w = 6.2 + pulse * 0.9, h = 4.4 - pulse * 0.8
+        // tentakel
+        ctx.setLineCap(.round); ctx.setLineWidth(0.8)
+        for k in -2...2 {
+            let bx = CGFloat(k) * 2.2
+            ctx.setStrokeColor(hsb(hue, 0.35, 1, 0.55))
+            ctx.move(to: CGPoint(x: bx, y: 0))
+            for j in 1...4 { let f = CGFloat(j) / 4; ctx.addLine(to: CGPoint(x: bx + sin(t * 3 + ph + f * 4 + CGFloat(k)) * 1.4 * f, y: -f * (7 + abs(CGFloat(k)) * 0.8) + pulse)) }
+            ctx.strokePath()
+        }
+        // kubah
+        let dome = CGMutablePath()
+        dome.move(to: CGPoint(x: -w, y: 0)); dome.addQuadCurve(to: CGPoint(x: w, y: 0), control: CGPoint(x: 0, y: h * 2.1))
+        dome.addQuadCurve(to: CGPoint(x: -w, y: 0), control: CGPoint(x: 0, y: -1.8))
+        ctx.setFillColor(hsb(hue, 0.5, 1, 0.7)); ctx.addPath(dome); ctx.fillPath()
+        ctx.setFillColor(rgb(1, 1, 1, 0.35)); ctx.fillEllipse(in: CGRect(x: -w * 0.45, y: h * 0.7, width: w * 0.6, height: 1.2))
+    }
+
+    private func drawCrab(_ ctx: CGContext, _ ph: CGFloat, _ fast: Bool) {
+        let step = sin(t * (fast ? 22 : 9) + ph), red = rgb(0.92, 0.28, 0.2)
+        ctx.setStrokeColor(rgb(0.8, 0.22, 0.16)); ctx.setLineWidth(0.8); ctx.setLineCap(.round)
+        for k in 0..<3 {   // 3 kaki tiap sisi
+            let lx = -3.2 + CGFloat(k) * 2.8, sw = (k % 2 == 0 ? step : -step) * 0.9
+            ctx.move(to: CGPoint(x: lx, y: 0.5)); ctx.addLine(to: CGPoint(x: lx - 2.6, y: -1.2 + sw)); ctx.addLine(to: CGPoint(x: lx - 3.3, y: -3.2))
+            ctx.move(to: CGPoint(x: lx, y: 0.5)); ctx.addLine(to: CGPoint(x: lx + 2.6, y: -1.2 - sw)); ctx.addLine(to: CGPoint(x: lx + 3.3, y: -3.2))
+        }
+        ctx.strokePath()
+        ctx.setFillColor(red); ctx.fillEllipse(in: CGRect(x: -5, y: -1.6, width: 10, height: 6))
+        for sx: CGFloat in [-1, 1] {   // capit
+            let cl = sin(t * 3 + ph) * 0.4
+            ctx.setStrokeColor(red); ctx.setLineWidth(1.1)
+            ctx.move(to: CGPoint(x: sx * 4, y: 2.2)); ctx.addLine(to: CGPoint(x: sx * 6.4, y: 5.4)); ctx.strokePath()
+            ctx.setFillColor(red); ctx.fillEllipse(in: CGRect(x: sx * 6.6 - 1.7, y: 5.2 + cl, width: 3.4, height: 3))
+            ctx.setFillColor(rgb(0.03, 0.03, 0.08)); ctx.fillEllipse(in: CGRect(x: sx * 6.6 - 0.35, y: 6.4 + cl, width: 0.7, height: 1.6))
+        }
+        for ex: CGFloat in [-1.6, 1.6] {   // mata di tangkai
+            ctx.setStrokeColor(red); ctx.setLineWidth(0.6); ctx.move(to: CGPoint(x: ex, y: 3.8)); ctx.addLine(to: CGPoint(x: ex, y: 5.3)); ctx.strokePath()
+            ctx.setFillColor(rgb(1, 1, 1)); ctx.fillEllipse(in: CGRect(x: ex - 0.9, y: 5, width: 1.8, height: 1.8))
+            ctx.setFillColor(rgb(0, 0, 0)); ctx.fillEllipse(in: CGRect(x: ex - 0.4, y: 5.3, width: 0.9, height: 0.9))
+        }
+    }
+
+    // MARK: Easter egg akuarium: iring-iringan tokoh orisinal dikejar ikan lentera galak
+
+    private var paradeSpeed: CGFloat { (W + 420) / 10.5 }
+
+    private func paradeSprites(_ c: CGFloat) -> [Spr] {
+        let mid = H / 2, sp = paradeSpeed
+        var out: [Spr] = []
+        let ids = ["PBLOB", "POCTO", "PTURTLE"]
+        for (i, id) in ids.enumerated() {
+            let x = W + 40 + CGFloat(i) * 56 - sp * c
+            out.append(Spr(e: id, x: x, y: mid + sin(c * 8 + CGFloat(i) * 1.7) * 3, size: 25, flip: true, rot: sin(c * 8 + CGFloat(i)) * 0.07))
+        }
+        let ax = W + 40 + 200 - sp * c
+        out.append(Spr(e: "PANGLER", x: ax, y: mid + sin(c * 5) * 2, size: 40, flip: true, p: 0.5 + 0.5 * sin(c * 7)))
+        if c > 1.0 && c < 7.5 { out.append(Spr(e: "BURST|TUNGGU!", x: ax - 6, y: H - 6, size: 26, p: 0.75 + 0.2 * sin(c * 10))) }
+        return out
+    }
+
+    /// Bulat biru-oranye, panik, menoleh ke belakang.
+    private func drawParadeBlob(_ ctx: CGContext) {
+        let fl = sin(t * 20) * 0.45
+        ctx.saveGState(); ctx.translateBy(x: -11, y: 0); ctx.rotate(by: fl)
+        ctx.move(to: .zero); ctx.addLine(to: CGPoint(x: -8, y: 6)); ctx.addLine(to: CGPoint(x: -8, y: -6)); ctx.closePath()
+        ctx.setFillColor(rgb(0.95, 0.6, 0.3)); ctx.fillPath(); ctx.restoreGState()
+        let body = CGRect(x: -12, y: -11, width: 24, height: 22)
+        ctx.setFillColor(rgb(0.25, 0.68, 0.82)); ctx.fillEllipse(in: body)
+        ctx.saveGState(); ctx.addEllipse(in: body); ctx.clip()
+        ctx.setFillColor(rgb(1, 0.8, 0.5)); ctx.fillEllipse(in: CGRect(x: -9, y: -14, width: 22, height: 13))
+        ctx.restoreGState()
+        ctx.setFillColor(rgb(0.12, 0.45, 0.62))
+        for (px, py) in [(-6.0, 5.0), (-1.0, 7.5), (4.0, 5.5)] as [(CGFloat, CGFloat)] { ctx.fillEllipse(in: CGRect(x: px - 1.6, y: py - 1.6, width: 3.2, height: 3.2)) }
+        ctx.setFillColor(rgb(1, 1, 1)); ctx.fillEllipse(in: CGRect(x: 0, y: 0.5, width: 9, height: 9)); ctx.fillEllipse(in: CGRect(x: 6, y: -0.5, width: 7.5, height: 7.5))
+        ctx.setFillColor(rgb(0.05, 0.05, 0.1)); ctx.fillEllipse(in: CGRect(x: 0.8, y: 3, width: 3.4, height: 3.4)); ctx.fillEllipse(in: CGRect(x: 6.8, y: 1.8, width: 3, height: 3))
+        ctx.setFillColor(rgb(0.15, 0.05, 0.1)); ctx.fillEllipse(in: CGRect(x: 8, y: -7, width: 4, height: 4.6))
+        ctx.setFillColor(rgb(0.6, 0.85, 1, 0.9)); ctx.fillEllipse(in: CGRect(x: -2, y: 9.5 + sin(t * 12) * 0.8, width: 2.6, height: 3.4))
+    }
+
+    /// Gurita oranye berkacamata bulat, gugup.
+    private func drawParadeOcto(_ ctx: CGContext) {
+        ctx.setLineCap(.round); ctx.setLineWidth(2.6); ctx.setStrokeColor(rgb(0.92, 0.5, 0.2))
+        for k in 0..<4 {
+            let bx = -7 + CGFloat(k) * 4.6
+            ctx.move(to: CGPoint(x: bx, y: -3))
+            ctx.addCurve(to: CGPoint(x: bx - 5 - CGFloat(k % 2) * 2, y: -12), control1: CGPoint(x: bx + sin(t * 14 + CGFloat(k)) * 3, y: -6), control2: CGPoint(x: bx - 3 + cos(t * 14 + CGFloat(k)) * 3, y: -9))
+            ctx.strokePath()
+        }
+        let head = CGRect(x: -9, y: -5, width: 20, height: 22)
+        ctx.setFillColor(rgb(0.98, 0.58, 0.25)); ctx.fillEllipse(in: head)
+        ctx.setFillColor(rgb(1, 0.78, 0.5, 0.6)); ctx.fillEllipse(in: CGRect(x: -5, y: 9, width: 7, height: 4))
+        // kacamata bulat
+        ctx.setFillColor(rgb(1, 1, 1)); ctx.setStrokeColor(rgb(0.25, 0.15, 0.1)); ctx.setLineWidth(1.1)
+        for gx: CGFloat in [-1.5, 6.6] { let r = CGRect(x: gx - 3.8, y: 3.6, width: 7.6, height: 7.6); ctx.fillEllipse(in: r); ctx.strokeEllipse(in: r) }
+        ctx.move(to: CGPoint(x: 2.2, y: 7.4)); ctx.addLine(to: CGPoint(x: 2.9, y: 7.4)); ctx.strokePath()
+        ctx.setFillColor(rgb(0.05, 0.05, 0.1)); ctx.fillEllipse(in: CGRect(x: -3.4, y: 6.2, width: 2.4, height: 2.6)); ctx.fillEllipse(in: CGRect(x: 4.8, y: 6.2, width: 2.4, height: 2.6))
+        ctx.setStrokeColor(rgb(0.4, 0.15, 0.1)); ctx.setLineWidth(0.9)
+        ctx.move(to: CGPoint(x: -1.5, y: 1.2)); ctx.addQuadCurve(to: CGPoint(x: 5.5, y: 1.2), control: CGPoint(x: 2, y: 3.4)); ctx.strokePath()
+    }
+
+    /// Kura-kura hijau berlari dengan sirip.
+    private func drawParadeTurtle(_ ctx: CGContext) {
+        let sw = sin(t * 16)
+        ctx.setFillColor(rgb(0.45, 0.72, 0.4))
+        for (fx, ph) in [(-6.0, 0.0), (5.0, .pi)] as [(CGFloat, CGFloat)] {
+            ctx.saveGState(); ctx.translateBy(x: fx, y: -6); ctx.rotate(by: sin(t * 16 + ph) * 0.7)
+            ctx.fillEllipse(in: CGRect(x: -2.2, y: -6, width: 4.4, height: 7)); ctx.restoreGState()
+        }
+        ctx.move(to: CGPoint(x: -12, y: 0)); ctx.addLine(to: CGPoint(x: -16, y: 1 + sw)); ctx.addLine(to: CGPoint(x: -12, y: -2)); ctx.fillPath()
+        ctx.setFillColor(rgb(0.5, 0.78, 0.42)); ctx.fillEllipse(in: CGRect(x: 8, y: -4, width: 10, height: 9))
+        let shell = CGRect(x: -12, y: -5, width: 22, height: 17)
+        ctx.setFillColor(rgb(0.25, 0.55, 0.35)); ctx.fillEllipse(in: shell)
+        ctx.saveGState(); ctx.addEllipse(in: shell); ctx.clip()
+        ctx.setStrokeColor(rgb(0.14, 0.38, 0.24)); ctx.setLineWidth(0.9)
+        ctx.move(to: CGPoint(x: -12, y: 3)); ctx.addLine(to: CGPoint(x: 10, y: 3)); ctx.move(to: CGPoint(x: -1, y: -5)); ctx.addLine(to: CGPoint(x: -1, y: 12))
+        ctx.move(to: CGPoint(x: -6, y: -5)); ctx.addLine(to: CGPoint(x: -8, y: 12)); ctx.move(to: CGPoint(x: 4, y: -5)); ctx.addLine(to: CGPoint(x: 6, y: 12)); ctx.strokePath()
+        ctx.restoreGState()
+        ctx.setFillColor(rgb(1, 1, 1)); ctx.fillEllipse(in: CGRect(x: 12, y: 1.2, width: 4.6, height: 4.6))
+        ctx.setFillColor(rgb(0.05, 0.05, 0.1)); ctx.fillEllipse(in: CGRect(x: 12.2, y: 2.6, width: 2, height: 2))
+        ctx.setFillColor(rgb(0.15, 0.05, 0.1)); ctx.fillEllipse(in: CGRect(x: 14.6, y: -2, width: 2.6, height: 2.4))
+        ctx.setFillColor(rgb(0.6, 0.85, 1, 0.9)); ctx.fillEllipse(in: CGRect(x: 6, y: 9 + sin(t * 12) * 0.7, width: 2.4, height: 3.2))
+    }
+
+    /// Ikan lentera besar yang galak dengan lampu menyala di dahi.
+    private func drawParadeAngler(_ ctx: CGContext, mouth m: CGFloat) {
+        let body = CGMutablePath()
+        body.move(to: CGPoint(x: 15, y: 0)); body.addCurve(to: CGPoint(x: -2, y: 12), control1: CGPoint(x: 15, y: 7), control2: CGPoint(x: 8, y: 12))
+        body.addCurve(to: CGPoint(x: -17, y: 2), control1: CGPoint(x: -11, y: 12), control2: CGPoint(x: -17, y: 8)); body.addLine(to: CGPoint(x: -17, y: -2))
+        body.addCurve(to: CGPoint(x: -2, y: -11), control1: CGPoint(x: -17, y: -8), control2: CGPoint(x: -11, y: -11)); body.addCurve(to: CGPoint(x: 15, y: 0), control1: CGPoint(x: 8, y: -11), control2: CGPoint(x: 15, y: -7))
+        body.closeSubpath()
+        ctx.saveGState(); ctx.translateBy(x: -17, y: 0); ctx.rotate(by: sin(t * 8) * 0.25)
+        ctx.move(to: CGPoint(x: 1, y: 0)); ctx.addLine(to: CGPoint(x: -9, y: 8)); ctx.addLine(to: CGPoint(x: -7, y: 0)); ctx.addLine(to: CGPoint(x: -9, y: -8)); ctx.closePath()
+        ctx.setFillColor(rgb(0.42, 0.12, 0.3)); ctx.fillPath(); ctx.restoreGState()
+        ctx.setFillColor(rgb(0.52, 0.15, 0.35)); ctx.addPath(body); ctx.fillPath()
+        ctx.setFillColor(rgb(0.72, 0.3, 0.45, 0.6)); ctx.fillEllipse(in: CGRect(x: -8, y: -9, width: 16, height: 6))
+        // rahang bawah terbuka + gigi
+        let open = 2 + m * 5
+        ctx.saveGState(); ctx.translateBy(x: 14, y: -4); ctx.rotate(by: -open * 0.05)
+        ctx.setFillColor(rgb(0.15, 0.03, 0.08)); ctx.fill(CGRect(x: -17, y: -open, width: 19, height: open + 4))
+        ctx.setFillColor(rgb(1, 1, 1))
+        for k in 0..<6 { let gx = -15 + CGFloat(k) * 3; ctx.move(to: CGPoint(x: gx, y: 3.4)); ctx.addLine(to: CGPoint(x: gx + 1.3, y: -0.8)); ctx.addLine(to: CGPoint(x: gx + 2.6, y: 3.4)); ctx.fillPath() }
+        for k in 0..<5 { let gx = -14 + CGFloat(k) * 3.2; ctx.move(to: CGPoint(x: gx, y: -open)); ctx.addLine(to: CGPoint(x: gx + 1.4, y: -open + 3.4)); ctx.addLine(to: CGPoint(x: gx + 2.8, y: -open)); ctx.fillPath() }
+        ctx.restoreGState()
+        // lampu di dahi
+        let bob = sin(t * 6) * 1.2
+        ctx.setStrokeColor(rgb(0.3, 0.08, 0.2)); ctx.setLineWidth(1.1); ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 4, y: 11)); ctx.addQuadCurve(to: CGPoint(x: 14, y: 15 + bob), control: CGPoint(x: 9, y: 19)); ctx.strokePath()
+        for (r, a) in [(6.0, 0.18), (4.2, 0.3), (2.6, 0.9)] as [(CGFloat, CGFloat)] {
+            ctx.setFillColor(rgb(1, 0.95, 0.4, a)); ctx.fillEllipse(in: CGRect(x: 14 - r, y: 15 + bob - r, width: r * 2, height: r * 2))
+        }
+        // mata marah
+        ctx.setFillColor(rgb(1, 0.95, 0.8)); ctx.fillEllipse(in: CGRect(x: 4, y: 2, width: 8, height: 7))
+        ctx.setFillColor(rgb(0.8, 0.05, 0.05)); ctx.fillEllipse(in: CGRect(x: 7, y: 3.6, width: 3.6, height: 3.6))
+        ctx.setStrokeColor(rgb(0.1, 0.02, 0.05)); ctx.setLineWidth(1.5); ctx.move(to: CGPoint(x: 2.6, y: 10.6)); ctx.addLine(to: CGPoint(x: 11.6, y: 7.6)); ctx.strokePath()
+    }
+
+    // MARK: Latar akuarium (digambar sekali, di-cache sebagai gambar)
+
+    private func renderAquaBG() -> CGImage? {
+        let scale: CGFloat = 2
+        guard W > 50, H > 10, let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let c = CGContext(data: nil, width: Int(W * scale), height: Int(H * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.scaleBy(x: scale, y: scale)
+        c.drawLinearGradient(cachedGradient([rgb(0.02, 0.15, 0.38), rgb(0.12, 0.5, 0.8)], [0, 1]), start: .zero, end: CGPoint(x: 0, y: H), options: [])
+        c.setFillColor(rgb(0.78, 0.68, 0.46)); c.fill(CGRect(x: 0, y: 0, width: W, height: 2.5))
+        c.setFillColor(rgb(0.7, 0.6, 0.4))
+        for dx in stride(from: CGFloat(10), to: W, by: 37) { c.fillEllipse(in: CGRect(x: dx, y: 1.6, width: 18, height: 2)) }
+        var x: CGFloat = rnd(6, 24), lastK = -1
+        while x < W {
+            var k = Int.random(in: 0..<8); if k == lastK { k = (k + 1) % 8 }; lastK = k
+            switch k {
+            case 0: aquaBranchCoral(c, x, hue: rnd(0.93, 1.0), s: rnd(0.85, 1.2))
+            case 1: aquaBrainCoral(c, x)
+            case 2: aquaSeaFan(c, x)
+            case 3: aquaTubeSponge(c, x)
+            case 4: aquaAnemone(c, x)
+            case 5: aquaRock(c, x)
+            case 6: aquaStarfish(c, x)
+            default: aquaBranchCoral(c, x, hue: rnd(0.72, 0.8), s: rnd(0.8, 1.1))
+            }
+            x += rnd(30, 70)
+        }
+        return c.makeImage()
+    }
+
+    private func aquaBranchCoral(_ c: CGContext, _ x: CGFloat, hue: CGFloat, s: CGFloat) {
+        c.setLineCap(.round); c.setStrokeColor(hsb(hue, 0.65, 0.95)); c.setLineWidth(2 * s)
+        for k in -2...2 {
+            let dx = CGFloat(k) * 4 * s, h = (11 - abs(CGFloat(k)) * 2) * s
+            c.move(to: CGPoint(x: x, y: 2)); c.addQuadCurve(to: CGPoint(x: x + dx * 1.4, y: 2 + h), control: CGPoint(x: x + dx * 0.3, y: 2 + h * 0.5)); c.strokePath()
+            c.setFillColor(hsb(hue, 0.4, 1)); c.fillEllipse(in: CGRect(x: x + dx * 1.4 - 1.4 * s, y: 2 + h - 1.4 * s, width: 2.8 * s, height: 2.8 * s))
+        }
+    }
+
+    private func aquaBrainCoral(_ c: CGContext, _ x: CGFloat) {
+        let r = CGRect(x: x - 9, y: 1.2, width: 18, height: 15)
+        c.saveGState(); c.addEllipse(in: r); c.clip()
+        c.setFillColor(rgb(0.93, 0.62, 0.42)); c.fill(r)
+        c.setStrokeColor(rgb(0.72, 0.4, 0.28)); c.setLineWidth(0.7)
+        for k in 0..<4 { c.addArc(center: CGPoint(x: x, y: 2), radius: 3 + CGFloat(k) * 2.4, startAngle: 0, endAngle: .pi, clockwise: false); c.strokePath() }
+        c.restoreGState()
+    }
+
+    private func aquaSeaFan(_ c: CGContext, _ x: CGFloat) {
+        c.setLineCap(.round); c.setStrokeColor(rgb(0.72, 0.38, 0.78, 0.9)); c.setLineWidth(0.7)
+        c.move(to: CGPoint(x: x, y: 1.5)); c.addLine(to: CGPoint(x: x, y: 4)); c.strokePath()
+        for i in 0..<9 {
+            let a = CGFloat.pi * (0.2 + 0.6 * CGFloat(i) / 8)
+            c.move(to: CGPoint(x: x, y: 4)); c.addLine(to: CGPoint(x: x + cos(a) * 12, y: 4 + sin(a) * 12)); c.strokePath()
+        }
+        for r: CGFloat in [5, 8, 11] { c.addArc(center: CGPoint(x: x, y: 4), radius: r, startAngle: .pi * 0.2, endAngle: .pi * 0.8, clockwise: false); c.strokePath() }
+    }
+
+    private func aquaTubeSponge(_ c: CGContext, _ x: CGFloat) {
+        for (dx, h) in [(-3.6, 9.0), (0.0, 13.0), (3.6, 7.5)] as [(CGFloat, CGFloat)] {
+            c.setFillColor(rgb(0.98, 0.78, 0.2)); c.addPath(CGPath(roundedRect: CGRect(x: x + dx - 1.6, y: 1.5, width: 3.2, height: h), cornerWidth: 1.4, cornerHeight: 1.4, transform: nil)); c.fillPath()
+            c.setFillColor(rgb(0.75, 0.5, 0.1)); c.fillEllipse(in: CGRect(x: x + dx - 1.2, y: 1.5 + h - 1.1, width: 2.4, height: 1.3))
+        }
+    }
+
+    private func aquaAnemone(_ c: CGContext, _ x: CGFloat) {
+        c.setFillColor(rgb(0.55, 0.3, 0.6)); c.fillEllipse(in: CGRect(x: x - 4, y: 1.6, width: 8, height: 4))
+        c.setLineCap(.round); c.setLineWidth(1.1)
+        for k in 0..<11 {
+            let a = CGFloat.pi * (0.1 + 0.8 * CGFloat(k) / 10), ex = x + cos(a) * 8, ey = 3 + sin(a) * 9
+            c.setStrokeColor(rgb(1, 0.55, 0.7)); c.move(to: CGPoint(x: x + cos(a) * 2.5, y: 3.5)); c.addQuadCurve(to: CGPoint(x: ex, y: ey), control: CGPoint(x: x + cos(a) * 5, y: 3 + sin(a) * 4)); c.strokePath()
+            c.setFillColor(rgb(1, 0.85, 0.9)); c.fillEllipse(in: CGRect(x: ex - 0.9, y: ey - 0.9, width: 1.8, height: 1.8))
+        }
+    }
+
+    private func aquaRock(_ c: CGContext, _ x: CGFloat) {
+        let w = rnd(12, 20), h = rnd(6, 10)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x - w / 2, y: 1.5)); path.addLine(to: CGPoint(x: x - w * 0.38, y: 1.5 + h * 0.7)); path.addLine(to: CGPoint(x: x - w * 0.1, y: 1.5 + h))
+        path.addLine(to: CGPoint(x: x + w * 0.25, y: 1.5 + h * 0.85)); path.addLine(to: CGPoint(x: x + w / 2, y: 1.5)); path.closeSubpath()
+        c.setFillColor(rgb(0.36, 0.42, 0.48)); c.addPath(path); c.fillPath()
+        c.setFillColor(rgb(0.5, 0.57, 0.62, 0.7)); c.fillEllipse(in: CGRect(x: x - w * 0.25, y: 1.5 + h * 0.55, width: w * 0.3, height: h * 0.2))
+    }
+
+    private func aquaStarfish(_ c: CGContext, _ x: CGFloat) {
+        let cy: CGFloat = 4.2, path = CGMutablePath()
+        for k in 0..<10 {
+            let a = CGFloat.pi / 2 + CGFloat(k) * .pi / 5, r: CGFloat = k % 2 == 0 ? 5 : 2.2
+            let pt = CGPoint(x: x + cos(a) * r, y: cy + sin(a) * r)
+            if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        c.setFillColor(rgb(0.98, 0.5, 0.25)); c.addPath(path); c.fillPath()
+        c.setFillColor(rgb(1, 0.85, 0.5)); for k in 0..<5 { let a = CGFloat.pi / 2 + CGFloat(k) * 2 * .pi / 5; c.fillEllipse(in: CGRect(x: x + cos(a) * 2.4 - 0.5, y: cy + sin(a) * 2.4 - 0.5, width: 1, height: 1)) }
     }
 
     private func drawNight(_ ctx: CGContext) {
@@ -1346,6 +1884,30 @@ final class DecorView: NSView {
         onModeChange?()
     }
 
+    func queueParade() { cameoNext = 2; forceParade = true }
+    private var forceParade = false
+    func debugDump(_ dir: String) {
+        frame = NSRect(x: 0, y: 0, width: 1085, height: 30)
+        theme = .akuarium
+        build()
+        func shot(_ name: String) {
+            let sc: CGFloat = 3
+            guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+                  let c = CGContext(data: nil, width: Int(W * sc), height: Int(H * sc), bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            c.scaleBy(x: sc, y: sc)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+            renderScene(c)
+            NSGraphicsContext.restoreGraphicsState()
+            guard let img = c.makeImage(), let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "\(dir)/\(name).png") as CFURL, "public.png" as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)
+        }
+        t = 5; shot("aqua0")
+        t = 9; shot("aqua1")
+        cameoVar = 1
+        for (i, c) in [1.5, 3.2, 4.6, 6.2].enumerated() { cameoT = CGFloat(c); t = CGFloat(c) * 3; shot("parade\(i)") }
+    }
+
     private func makeSnapshot() -> CGImage? {
         let scale: CGFloat = 2
         guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
@@ -1595,25 +2157,167 @@ final class DecorView: NSView {
         holdIdx = [Ctl.brightDown, .brightUp, .volDown, .volUp].contains(c) ? i : -1
         holdT = 0; holdRep = 0
         switch c {
-        case .rocket: setMode(.animation)
+        case .rocket:
+            if mode == .control { setMode(.animation) }   // di Mode Kontrol: kembali ke animasi
+            else if let i = Theme.allCases.firstIndex(of: theme) { onPick?(Theme.allCases[(i + 1) % Theme.allCases.count]) }   // di panel: tema berikutnya (roket meluncur)
         case .apps: Sys.openFirst([["-b", "com.apple.apps.launcher"], ["-a", "Launchpad"], ["-b", "com.apple.launchpad.launcher"]])
-        case .rewind: Sys.mediaKey(18)
-        case .play: Sys.mediaKey(16)
-        case .forward: Sys.mediaKey(17)
-        case .search: Sys.openFirst([["-a", "Spotlight"]])
+        case .rewind: Sys.mediaCommand(5, fallbackKey: 18)
+        case .play: Sys.mediaCommand(2, fallbackKey: 16)
+        case .forward: Sys.mediaCommand(4, fallbackKey: 17)
+        case .search: Sys.openFirst([["-a", "Finder", NSHomeDirectory()]])   // buka Finder (folder Home)
         case .shot: Sys.openFirst([["-a", "Screenshot"]])
         case .mute: muted.toggle(); Sys.setMuted(muted); Sys.showHUD(muted ? 4 : 3, level: muted ? 0 : volume)
-        case .lock: Sys.async { Sys.runSync("/usr/bin/pmset", ["displaysleepnow"]) }
+        case .lock: Sys.async { Sys.lockScreen() }
         default: break
         }
     }
 
     private func stepControl(_ dt: CGFloat) {
         for i in ctlFlash.indices { ctlFlash[i] = max(0, ctlFlash[i] - dt * 5) }
-        guard mode == .control, holdIdx >= 0 else { return }
+        guard mode == .control || panelShown, holdIdx >= 0 else { return }
         holdT += dt
         if holdT > 0.45 { holdRep += dt; if holdRep > 0.09 { holdRep = 0; pressCtl(holdIdx, initial: false) } }
     }
+
+    // MARK: Panel kontrol di layar utama (muncul saat Touch Bar ditahan)
+
+    private func panelTouchEnded() {
+        panelFingerDown = false; panelLastTouch = CACurrentMediaTime()
+        panelSuppress = false   // jari yang menahan sudah diangkat: ketukan berikutnya langsung berfungsi
+        if !panelShown {   // jari diangkat sebelum hitung mundur selesai: batalkan seketika, lingkaran langsung hilang
+            panelTouchStart = 0; panelTouchActive = false
+            if panelPending { dotWin?.orderOut(nil); panelPending = false }
+        }
+    }
+
+    private let panelHoldTime = 1.0
+
+    private func stepPanel(_ now: Double) {
+        if panelTouchActive, !panelFingerDown, now - panelLastTouch > 0.7 { panelTouchActive = false; panelTouchStart = 0 }   // jari sudah lepas
+        if !panelShown {
+            let holding = panelTouchStart > 0 && mode == .animation && !launching && menuT < 0.05
+            if holding {
+                let e = now - panelTouchStart
+                if e >= panelHoldTime { activatePanel() }
+                else if e >= 0.2 { showHoldDot(progress: CGFloat(e / panelHoldTime)) }   // petunjuk tahan: lingkaran posisi jari + cincin hitung mundur
+            } else if panelPending { hidePanel() }
+        }
+        guard panelPending || panelShown else { return }
+        if mode != .animation { hidePanel(); return }
+        if panelShown { panelView?.needsDisplay = true }
+        // tutup sendiri kalau 3 detik tidak ada ketukan di Touch Bar atau klik di panel
+        if panelShown, !panelFingerDown, now - max(panelLastTouch, panelShownAt) > 3.0 { hidePanel() }
+    }
+
+    /// Posisi & skala panel di layar utama (bagian bawah, di atas Dock).
+    private func panelGeometry() -> (rect: NSRect, scale: CGFloat)? {
+        guard let screen = NSScreen.screens.first, W > 50, H > 10 else { return nil }
+        let vf = screen.visibleFrame
+        let sc = max(1, min(1.8, (vf.width - 40) / W))
+        let size = NSSize(width: W * sc, height: H * sc)
+        return (NSRect(x: vf.midX - size.width / 2, y: vf.minY + 14, width: size.width, height: size.height), sc)
+    }
+
+    private func updateDotPosition() {
+        guard panelPending, let g = panelGeometry() else { return }
+        let cx = g.rect.minX + max(0, min(W, panelLastX)) * g.scale
+        dotWin?.setFrameOrigin(NSPoint(x: cx - 28, y: g.rect.midY - 28))
+    }
+
+    /// Selama menahan: hanya lingkaran kecil di posisi jari (dipetakan ke tempat panel nanti muncul) + cincin hitung mundur. Panel belum tampil.
+    private func showHoldDot(progress: CGFloat) {
+        guard let g = panelGeometry() else { return }
+        ensurePanelWindow()   // siapkan jendela panel lebih dulu supaya tidak ada jeda saat aktif
+        if dotWin == nil {
+            let w = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 56, height: 56), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            w.level = .statusBar; w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false
+            w.hidesOnDeactivate = false; w.isReleasedWhenClosed = false; w.ignoresMouseEvents = true
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            let v = HoldDotView(frame: NSRect(x: 0, y: 0, width: 56, height: 56))
+            w.contentView = v
+            dotWin = w; dotView = v
+        }
+        updateDotPosition()
+        dotView?.progress = min(1, max(0, progress))
+        dotView?.needsDisplay = true
+        dotWin?.orderFrontRegardless()
+        panelPending = true
+    }
+
+    /// Tahan sudah cukup lama: panel muncul dan aktif, ketukan di Touch Bar dan klik di panel berfungsi.
+    private func ensurePanelWindow() {
+        if panelWin == nil {
+            let w = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            w.level = .statusBar; w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = true
+            w.hidesOnDeactivate = false; w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            let v = ControlPanelView(); v.owner = self
+            // Liquid Glass bawaan Apple (cadangan: blur biasa di macOS lama)
+            let g = makeGlassContainer(v, size: NSSize(width: 400, height: 40), radius: 16)
+            w.contentView = g.view
+            panelWin = w; panelView = v
+        }
+    }
+
+    private func activatePanel() {
+        guard !panelShown, let g = panelGeometry() else { return }
+        ensurePanelWindow()
+        dotWin?.orderOut(nil)
+        panelView?.scale = g.scale
+        panelWin?.setFrame(g.rect, display: true)
+        panelWin?.invalidateShadow()
+        panelWin?.ignoresMouseEvents = false
+        panelWin?.orderFrontRegardless()
+        panelPending = false; panelShown = true
+        panelShownAt = CACurrentMediaTime(); panelSuppress = true; panelSuppressX = panelLastX
+        DispatchQueue.main.async { [weak self] in self?.refreshLevels() }
+        // klik di mana pun di luar panel (desktop atau app lain) menutupnya
+        if let m = clickMonitor { NSEvent.removeMonitor(m) }
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.hidePanel()
+        }
+    }
+
+    private func hidePanel() {
+        panelWin?.orderOut(nil); dotWin?.orderOut(nil)
+        panelShown = false; panelPending = false
+        if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+        if holdIdx >= 0 { holdIdx = -1 }
+    }
+
+    func drawPanel(_ ctx: CGContext, scale: CGFloat) {
+        let now = CACurrentMediaTime()
+        ctx.saveGState(); ctx.scaleBy(x: scale, y: scale)
+        ctx.setAlpha(panelShown ? 1 : 0.55)
+        let rects = ctlRects()   // latar kaca dari NSVisualEffectView, tombol semi-transparan di atasnya
+        for c in Ctl.allCases { drawTile(ctx, c, rects[c.rawValue], glass: true) }
+        ctx.setAlpha(1)
+        // penunjuk posisi jari di Touch Bar
+        let age = now - panelLastTouch
+        let shows = panelFingerDown || age < 0.6
+        if shows || panelPending {
+            let a: CGFloat = panelFingerDown || panelPending ? 1 : CGFloat(max(0, 1 - age / 0.6))
+            let c = CGPoint(x: panelLastX, y: H / 2)
+            ctx.setFillColor(rgb(1, 1, 1, 0.22 * a)); ctx.fillEllipse(in: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18))
+            ctx.setStrokeColor(rgb(1, 1, 1, 0.95 * a)); ctx.setLineWidth(1.6); ctx.strokeEllipse(in: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18))
+            ctx.setFillColor(rgb(1, 1, 1, a)); ctx.fillEllipse(in: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4))
+            if panelPending, panelTouchStart > 0 {   // cincin hitung mundur menuju panel aktif
+                let f = min(1, CGFloat((now - panelTouchStart) / panelHoldTime))
+                ctx.setStrokeColor(rgb(1.0, 0.62, 0.25, 1)); ctx.setLineWidth(2.4); ctx.setLineCap(.round)
+                ctx.addArc(center: c, radius: 13, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi * f, clockwise: true); ctx.strokePath()
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    func panelClick(_ p: CGPoint) {
+        guard panelShown else { return }
+        panelLastTouch = CACurrentMediaTime()
+        let y = H / 2
+        if let i = ctlRects().firstIndex(where: { $0.insetBy(dx: -2.5, dy: 0).contains(CGPoint(x: p.x, y: y)) }) { pressCtl(i, initial: true) }
+    }
+
+    func panelRelease() { holdIdx = -1 }
 
     private func drawControls(_ ctx: CGContext) {
         // tampilan kalem & formal: latar gelap polos, tombol abu-abu netral
@@ -1622,16 +2326,18 @@ final class DecorView: NSView {
         for c in Ctl.allCases { drawTile(ctx, c, rects[c.rawValue]) }
     }
 
-    private func drawTile(_ ctx: CGContext, _ c: Ctl, _ rect: CGRect) {
+    private func drawTile(_ ctx: CGContext, _ c: Ctl, _ rect: CGRect, glass: Bool = false) {
         let flash = ctlFlash[c.rawValue]
         let rr = rect.insetBy(dx: flash * 1.2, dy: flash * 1.2)
         let path = CGPath(roundedRect: rr, cornerWidth: 6, cornerHeight: 6, transform: nil)
         ctx.saveGState(); ctx.addPath(path); ctx.clip()
         let lift = 0.05 * flash
-        let grad = cachedGradient([rgb(0.20 + lift, 0.20 + lift, 0.22 + lift), rgb(0.30 + lift, 0.30 + lift, 0.32 + lift)], [0, 1])
+        let grad = glass
+            ? cachedGradient([rgb(1, 1, 1, 0.10 + lift), rgb(1, 1, 1, 0.20 + lift)], [0, 1])
+            : cachedGradient([rgb(0.20 + lift, 0.20 + lift, 0.22 + lift), rgb(0.30 + lift, 0.30 + lift, 0.32 + lift)], [0, 1])
         ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: rr.minY), end: CGPoint(x: 0, y: rr.maxY), options: [])
         ctx.restoreGState()
-        ctx.setStrokeColor(rgb(1, 1, 1, 0.10 + 0.12 * flash)); ctx.setLineWidth(0.6); ctx.addPath(path); ctx.strokePath()
+        ctx.setStrokeColor(rgb(1, 1, 1, (glass ? 0.20 : 0.10) + 0.12 * flash)); ctx.setLineWidth(0.6); ctx.addPath(path); ctx.strokePath()
         drawCtlIcon(ctx, c, CGPoint(x: rr.midX, y: rr.midY))
     }
 
@@ -1673,8 +2379,10 @@ final class DecorView: NSView {
             tri(-8, 1)
             ctx.fill(CGRect(x: 1.5, y: -5.5, width: 2.2, height: 11)); ctx.fill(CGRect(x: 5.5, y: -5.5, width: 2.2, height: 11))
         case .search:
-            ctx.strokeEllipse(in: CGRect(x: -6.3, y: -3.3, width: 9.6, height: 9.6))
-            ctx.move(to: CGPoint(x: 2.2, y: -2.2)); ctx.addLine(to: CGPoint(x: 6.6, y: -6.6)); ctx.strokePath()
+            // ikon folder (membuka Finder)
+            ctx.addPath(CGPath(roundedRect: CGRect(x: -8, y: -6, width: 16, height: 11), cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.addPath(CGPath(roundedRect: CGRect(x: -8, y: 3.5, width: 6.5, height: 3), cornerWidth: 1.2, cornerHeight: 1.2, transform: nil))
+            ctx.strokePath()
         case .shot:
             ctx.addPath(CGPath(roundedRect: CGRect(x: -8, y: -5.5, width: 16, height: 10.5), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
             ctx.addPath(CGPath(roundedRect: CGRect(x: -3, y: 5, width: 6, height: 1.8), cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
@@ -1730,6 +2438,67 @@ final class DecorView: NSView {
                 ctx.strokePath()
             }
         }
+    }
+}
+
+// MARK: - Kaca (Liquid Glass bawaan Apple, dengan cadangan blur biasa)
+
+/// Bungkus `content` dengan NSGlassEffectView (macOS 26+). Di macOS lama dipakai NSVisualEffectView sebagai cadangan.
+func makeGlassContainer(_ content: NSView, size: NSSize, radius: CGFloat) -> (view: NSView, isGlass: Bool) {
+    if #available(macOS 26.0, *) {
+        let g = NSGlassEffectView(frame: NSRect(origin: .zero, size: size))
+        g.cornerRadius = radius
+        content.frame = g.bounds; content.autoresizingMask = [.width, .height]
+        g.contentView = content
+        return (g, true)
+    }
+    let fx = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+    fx.material = .hudWindow; fx.blendingMode = .behindWindow; fx.state = .active
+    let mask = NSImage(size: NSSize(width: radius * 2 + 2, height: radius * 2 + 2), flipped: false) { rect in
+        NSColor.black.setFill(); NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill(); return true
+    }
+    mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius); mask.resizingMode = .stretch
+    fx.maskImage = mask
+    content.frame = fx.bounds; content.autoresizingMask = [.width, .height]
+    fx.addSubview(content)
+    return (fx, false)
+}
+
+// MARK: - Panel kontrol di layar utama
+
+/// Lingkaran posisi jari + cincin hitung mundur yang tampil selama Touch Bar ditahan (sebelum panel muncul).
+final class HoldDotView: NSView {
+    var progress: CGFloat = 0
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        ctx.setFillColor(rgb(0.04, 0.04, 0.05, 0.55)); ctx.fillEllipse(in: CGRect(x: c.x - 24, y: c.y - 24, width: 48, height: 48))
+        ctx.setFillColor(rgb(1, 1, 1, 0.22)); ctx.fillEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
+        ctx.setStrokeColor(rgb(1, 1, 1, 0.95)); ctx.setLineWidth(2); ctx.strokeEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
+        ctx.setFillColor(rgb(1, 1, 1, 1)); ctx.fillEllipse(in: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5))
+        ctx.setStrokeColor(rgb(1.0, 0.62, 0.25, 1)); ctx.setLineWidth(3); ctx.setLineCap(.round)
+        ctx.addArc(center: c, radius: 19, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi * progress, clockwise: true); ctx.strokePath()
+    }
+}
+
+final class ControlPanelView: NSView {
+    weak var owner: DecorView?
+    var scale: CGFloat = 1
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        owner?.drawPanel(ctx, scale: scale)
+    }
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        owner?.panelClick(CGPoint(x: p.x / scale, y: p.y / scale))
+    }
+    override func mouseUp(with event: NSEvent) { owner?.panelRelease() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
 }
 
@@ -1915,6 +2684,10 @@ extension DecorView {
             if sp.e.hasPrefix("BURST|") { drawBurst(ctx, String(sp.e.dropFirst(6)), sp.p, rgb(1, 0.9, 0.25)) } else {
                 switch sp.e {
                 case "SHARK": drawShark(ctx, mouth: sp.p)
+                case "PBLOB": drawParadeBlob(ctx)
+                case "POCTO": drawParadeOcto(ctx)
+                case "PTURTLE": drawParadeTurtle(ctx)
+                case "PANGLER": drawParadeAngler(ctx, mouth: sp.p)
                 case "FISH0": drawSmallFish(ctx, hue: 0.06)
                 case "FISH1": drawSmallFish(ctx, hue: 0.55)
                 case "FISH2": drawSmallFish(ctx, hue: 0.14)
@@ -1955,7 +2728,8 @@ extension DecorView {
     /// Kucing punya 2 cameo: 0 = saga tikus bandel, 1 = kucing putih datang. Tema lain 1 cameo. Muncul acak & sangat jarang.
     private func beginCameo() {
         cameoT = 0.001; cameoX = 0; cameoAux = 0; cameoP = 0; loveEnd = false; sagaPhase = 0; sagaT = 0; catSquash = 1
-        cameoVar = theme == .kucing ? Int.random(in: 0..<2) : 0
+        cameoVar = (theme == .kucing || theme == .akuarium) ? Int.random(in: 0..<2) : 0
+        if forceParade, theme == .akuarium { cameoVar = 1; forceParade = false }   // akuarium: 0 = hiu, 1 = iring-iringan tokoh orisinal
         if theme == .kucing {
             if cameoVar == 0 { mouseX = min(W - 170, max(rnd(0.22, 0.4) * W, catX + 150)); sparkles(x: mouseX, y: 10, n: 12) }
             else { loveM = rnd(0.42, 0.62) * W }
@@ -1965,7 +2739,7 @@ extension DecorView {
     private func cameoDur() -> CGFloat {
         switch theme {
         case .kucing: return 120
-        case .akuarium: return 17
+        case .akuarium: return cameoVar == 1 ? 11 : 17
         case .langitMalam: return 20
         case .pelangi: return 16
         case .kunangKunang: return 22
@@ -2071,6 +2845,7 @@ extension DecorView {
 
         case .akuarium:
             let sx = W + 50 - (W + 100) * c / 17, sy = mid + sin(c * 1.5) * 4
+            if cameoVar == 1 { return paradeSprites(c) }
             let d0: [CGFloat] = [90, 200, 310]
             var out: [Spr] = [], mouth: CGFloat = 0
             for i in 0..<3 {
@@ -2204,6 +2979,11 @@ extension DecorView {
             }
 
         case .akuarium:
+            if cameoVar == 1 {   // ikan minggir saat rombongan lewat
+                let px = W + 40 + 90 - paradeSpeed * c
+                for i in fish.indices where abs(fish[i].x - px) < 110 { fish[i].life = 0.8 }
+                break
+            }
             let sx = W + 50 - (W + 100) * c / 17, sy = mid + sin(c * 1.5) * 4
             let d0: [CGFloat] = [90, 200, 310]
             for i in 0..<3 where !bit(i) {
@@ -2318,7 +3098,7 @@ extension DecorView {
         }
     }
 
-    // MARK: Easter egg (ketuk cepat 8x di mode animasi)
+    // MARK: Easter egg (UFO & hujan kode, muncul acak)
 
     private static var glyphCache: [String: CGImage] = [:]
     private func glyphImage(_ ch: String, head: Bool) -> CGImage? {
@@ -2339,13 +3119,10 @@ extension DecorView {
         return img
     }
 
-    func registerTap() {
-        let now = CACurrentMediaTime()
-        tapStamps = tapStamps.filter { now - $0 < 2.2 } + [now]
-        if tapStamps.count >= 8, mode == .animation, !launching, eggT == 0 {
-            tapStamps.removeAll(); eggT = 0.001; eggKind = Int.random(in: 0..<2)
-            matrixCols = (0..<Int(W / 9)).map { _ in (y: rnd(0, H), v: rnd(30, 70), ch: (0..<5).map { _ in String(["0", "1", "ｱ", "ｲ", "ｳ", "ｴ", "ｵ", "ﾊ", "ﾐ", "ﾇ", "7", "9"].randomElement()!) }) }
-        }
+    /// UFO / hujan kode muncul sendiri pada waktu acak (bukan lagi karena ketukan).
+    func startEgg() {
+        eggT = 0.001; eggKind = Int.random(in: 0..<2)
+        matrixCols = (0..<Int(W / 9)).map { _ in (y: rnd(0, H), v: rnd(30, 70), ch: (0..<5).map { _ in String(["0", "1", "ｱ", "ｲ", "ｳ", "ｴ", "ｵ", "ﾊ", "ﾐ", "ﾇ", "7", "9"].randomElement()!) }) }
     }
 
     func drawEgg(_ ctx: CGContext) {
@@ -2772,15 +3549,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     let nextId = NSTouchBarItem.Identifier("id.hiasan.touchbar.next")
     var autoTimer: Timer?
     var termSource: DispatchSourceSignal?
-    let autoOptions: [(String, TimeInterval)] = [("Off", 0), ("Every 30 seconds", 30), ("Every minute", 60), ("Every 5 minutes", 300)]
+    let autoOptions: [(String, TimeInterval)] = [("Off", 0), ("Every 5 minutes", 300), ("Every 15 minutes", 900), ("Every 30 minutes", 1800), ("Every hour", 3600)]
     var bar = NSTouchBar()
     var decor: DecorView!
     var trayItem: NSCustomTouchBarItem!
     var statusItem: NSStatusItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let saved = Theme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .akuarium
+        let showParade = UserDefaults.standard.bool(forKey: "showParade")
+        if showParade { UserDefaults.standard.removeObject(forKey: "showParade") }
+        let saved = showParade ? Theme.akuarium : Theme.equalizer   // selalu mulai dari Neon Equalizer (tema pilihan sebelumnya tidak dipulihkan)
         decor = DecorView(theme: saved)
+        if showParade { decor.queueParade() }
+        if let d = ProcessInfo.processInfo.environment["ROCKETBAR_DUMP"] { decor.debugDump(d); exit(0) }
         bar.delegate = self
         bar.defaultItemIdentifiers = [decorId]
         decor.onHide = { [weak self] in self?.decor.setMode(.control) }
@@ -2806,6 +3587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         statusItem.button?.title = "✨"
         rebuildMenu()
         setAuto(UserDefaults.standard.double(forKey: "autoInterval"))
+        if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }   // izin mengirim tombol (media, Spotlight)
         showDecor()
         // Saat baru login, Touch Bar kadang belum siap: tampilkan ulang beberapa kali.
         for delay in [1.0, 3.0, 8.0] {
