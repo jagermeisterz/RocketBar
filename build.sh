@@ -19,13 +19,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAudioCaptureUsageDescription</key><string>RocketBar listens to your system audio so the Neon Equalizer can dance to your music. Nothing is recorded or saved.</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>
 PLIST
-swiftc -O main.swift Sprites.swift -o "$APP/Contents/MacOS/HiasanTouchBar" -framework Cocoa
+swiftc -O -target arm64-apple-macos12.0 main.swift Sprites.swift -o "$APP/Contents/MacOS/HiasanTouchBar" -framework Cocoa
 mkdir -p "$APP/Contents/Resources" && cp Icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force -s - "$APP"
 echo "Selesai: $(pwd)/$APP"

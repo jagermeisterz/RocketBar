@@ -24,13 +24,13 @@ cat > "$DIST/$INST/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHumanReadableCopyright</key><string>© Himawan, end of 2026</string>
 </dict>
 </plist>
 PLIST
-swiftc -O Installer/installer.swift -o "$DIST/$INST/Contents/MacOS/RocketBarInstaller" -framework Cocoa
+swiftc -O -target arm64-apple-macos12.0 Installer/installer.swift -o "$DIST/$INST/Contents/MacOS/RocketBarInstaller" -framework Cocoa
 cp Icon/AppIcon.icns "$DIST/$INST/Contents/Resources/AppIcon.icns"
 ditto "$APP" "$DIST/$INST/Contents/Resources/payload/$APP"
 codesign --force --deep -s - "$DIST/$INST" 2>/dev/null

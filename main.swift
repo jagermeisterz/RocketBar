@@ -597,7 +597,8 @@ final class DecorView: NSView {
         blades = stride(from: 0, to: W, by: 2.5).map { P(x: $0 + rnd(-1, 1), size: rnd(3, 9), phase: rnd(0, 6.3)) }
         warp = (0..<Int(W / 6)).map { _ in let d = rnd(0.2, 1); return P(x: rnd(0, W), y: rnd(1, H - 1), vx: -d * 260, size: d) }
         ridge = stride(from: CGFloat(0), through: W + 4, by: 4).map { x in
-            6 + sin(x * 0.011) * 3 + sin(x * 0.037 + 1) * 2.5 + abs(sin(x * 0.05)) * 3
+            let a1: CGFloat = sin(x * 0.011) * 3, a2: CGFloat = sin(x * 0.037 + 1) * 2.5, a3: CGFloat = abs(sin(x * 0.05)) * 3
+            return 6 + a1 + a2 + a3
         }
         let bars = Int(W / 8)
         levels = Array(repeating: 0, count: bars); peaks = levels; kicks = levels
